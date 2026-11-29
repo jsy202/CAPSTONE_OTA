@@ -635,3 +635,9 @@ def test_the_delay_log_is_written_as_csv_with_the_phase_of_every_sample(tmp_path
 def test_every_drill_starts_with_the_maintenance_port_open_again():
     source = open(field.__file__, encoding="utf-8").read()
     assert "debug_port.closed" in source
+
+
+def test_condition_b_lets_v3_run_healthy_before_the_attack_so_the_log_has_a_before():
+    source = open(field.__file__, encoding="utf-8").read()
+    assert field.NODELAY_LEAD_SECONDS >= 10
+    assert source.index("NODELAY_LEAD_SECONDS)") < source.index('result["attack_slot"] = attack_slot')

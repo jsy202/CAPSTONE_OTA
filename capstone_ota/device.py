@@ -495,9 +495,9 @@ class Device:
         raw, signature = (staging / "release.json").read_bytes(), (staging / "release.sig").read_bytes()
         self._progress("signature")
         release = verify(raw, signature, public_key)
-        self._progress("signature_verified", candidate=release["version"])
         if precheck:
-            precheck(release)
+            precheck(release)   # a refused release is never shown as the candidate: the screen announces updates from it
+        self._progress("signature_verified", candidate=release["version"])
         report = lambda received, total: self._progress("download", received=received, total=total)  # noqa: E731
         seconds = load_pace(self.root).get("download")
         downloaded_hash = fetch(base + "app.tar.gz", staging / "app.tar.gz", MAX_ARCHIVE,

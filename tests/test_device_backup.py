@@ -144,3 +144,16 @@ def test_the_progress_timeline_carries_the_repair_and_the_port_block(device_type
     rows = json.loads((device.root / "progress.json").read_text())["timeline"]
     flagged = [row["stage"] for row in rows if row.get("restored_from_backup") and row.get("port_blocked")]
     assert flagged and flagged[-1] == "rolled_back"
+
+
+def test_a_refused_old_release_is_never_announced_as_the_candidate(device_type, releases, keys, tmp_path):
+    """The screen shows 'update started' from the candidate version: a release the version policy refuses must not set it."""
+    import json
+    device = device_type(tmp_path / "device")
+    with serving(releases) as url:
+        device.update(url + "/v2", public_key=keys[1])
+        with pytest.raises(ValueError, match="floor|newer"):
+            device.update(url + "/v1")
+    progress = json.loads((device.root / "progress.json").read_text())
+    assert all(row.get("candidate") is None for row in progress["timeline"]), progress["timeline"]
+    assert progress.get("candidate") is None

@@ -688,6 +688,7 @@ def require_baseline(status, config):
 
 
 DELAY_PHASES = ("before", "during", "after")   # before the problem, while it lasts, after it was dealt with
+NODELAY_LEAD_SECONDS = 20.0                   # condition B: healthy V3 before the attack, so "before" has delay readings
 AFTER_SAMPLE_SECONDS = 20.0                    # sampling goes on this long once the problem is dealt with
 
 
@@ -849,6 +850,8 @@ def run(config, boards, output, verdict="forced", attack=True, log=print, screen
             phase["name"] = name
             note("delay_phase", phase=name)
         threading.Thread(target=watch, daemon=True).start()
+        if attack and scenario == "nodelay":
+            time.sleep(NODELAY_LEAD_SECONDS)   # condition B: V3 runs healthy for a while first, so the log has a "before"
         if attack:
             result["attack_slot"] = attack_slot
             result["attack_response"] = push(pi1_wifi, GATEWAY_PORT, attack_slot, archive)
