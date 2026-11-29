@@ -178,7 +178,7 @@ python3 -m venv .venv
 
 | 하고 싶은 것 | 방법 |
 |---|---|
-| 최근 시험 결과 | **540개 통과, 35개 건너뜀, 합계 575개** (2026-11-30, 약 3분). 건너뛴 시험은 실보드 전용·컴파일된 Qt 앱·`vcan0`가 필요한 것이고 CI는 Qt·vcan 시험이 건너뛰어지지 않게 감시한다 |
+| 최근 시험 결과 | **542개 통과, 35개 건너뜀, 합계 577개** (2026-11-30, 약 3분). 건너뛴 시험은 실보드 전용·컴파일된 Qt 앱·`vcan0`가 필요한 것이고 CI는 Qt·vcan 시험이 건너뛰어지지 않게 감시한다 |
 | 실보드 시연 | `python -m bench.incident_field run CONFIG --output DIR --verdict real --screen --map-trigger pointer --scenario delay` (조건 A) 또는 `--scenario nodelay`(조건 B, 지도를 열지 않음. 끝나면 V3가 확정돼 새 기준선이 필요하다). `CONFIG`는 Git 밖 JSON. Pi2에는 마우스·터치가 없어 `pointer`가 가상 포인터(uinput)로 V3 화면의 지도 타일을 대신 누른다 |
 | 방어 실패 시나리오 | 위 명령에 `--vulnerable`. Pi2의 복구 검사를 일부러 꺼서 공격이 성공하고 V1이 켜진다(시연용, 끝난 뒤 수동 복원 필요) |
 | 실보드 사전 점검 | `python -m bench.preflight CONFIG` (읽기 전용). 보드 설정은 [PI_SETUP.md](docs/PI_SETUP.md), [THREE_BOARD_SETUP.md](docs/THREE_BOARD_SETUP.md), Qt 빌드는 [QT_CLUSTER.md](docs/QT_CLUSTER.md) |
