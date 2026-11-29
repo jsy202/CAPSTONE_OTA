@@ -1,6 +1,6 @@
 """Run one full incident drill on the real boards and record the Pi2 cockpit screen from start to finish.
 
-    python -m bench.record_demo CONFIG --output DIR [--vulnerable] [--decision approve]
+    python -m bench.record_demo CONFIG --output DIR [--vulnerable] [--scenario delay|nodelay]
 
 The cockpit runs on Pi2's private virtual display (Xvfb :94). This streams that display to the laptop
 (same grabber as bench.remote_view), runs `bench.incident_field run --verdict real --virtual-screen
@@ -130,7 +130,8 @@ def main(argv=None) -> int:
     parser.add_argument("config", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--vulnerable", action="store_true")
-    parser.add_argument("--decision", default="approve", choices=["approve", "reject"])
+    parser.add_argument("--scenario", default="delay", choices=["delay", "nodelay"],
+                        help="delay: poster condition A (rollback, final V2); nodelay: condition B (V3 stays, final V3)")
     parser.add_argument("--remote-stream", action="store_true",
                         help="old way: stream frames to the laptop and time-compress (choppy over Wi-Fi); default records on Pi2")
     parser.add_argument("--publish-dir", type=Path, help="copy the finished video here and delete the older videos of the scenario")
@@ -161,7 +162,7 @@ def main(argv=None) -> int:
         reader = remote_view.Reader(config["pi2_ssh"], remote_view.grabber_script(fps=FPS, max_width=1440, quality=80), store)
         reader.start()
     command = [sys.executable, "-u", "-m", "bench.incident_field", "run", str(args.config), "--output", str(out / "run"),
-               "--verdict", "real", "--virtual-screen", "--map-trigger", "ui", "--decision", args.decision]
+               "--verdict", "real", "--virtual-screen", "--map-trigger", "ui", "--scenario", args.scenario]
     if args.vulnerable:
         command.append("--vulnerable")
     log = (out / "run.log").open("w")

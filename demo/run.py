@@ -137,13 +137,10 @@ def run_attack(root, url, public, old_archive, old_release):
     installed = device.update(url + "/v2", public_key=public)
     recovery_slot = installed["active_slot"]
     device.after_failure = substitute  # Arm only after the known-good install.
-    try:
-        device.update(url + "/v3")
-        raise ValueError("expected substituted recovery image to be rejected")
-    except ValueError as exc:
-        if device.status()["result"] != "recovery_failed":
-            raise
-        evidence["blocked_reason"] = str(exc.__cause__ or exc)
+    result = device.update(url + "/v3")
+    if result["result"] != "rolled_back" or result["restored_from_backup"] is not True:
+        raise ValueError("expected the substituted recovery slot to be rebuilt from the backup: " + json.dumps(result))
+    evidence["blocked_reason"] = "recovery slot hash mismatch (V1 substituted): rebuilt from the write-protected backup"
     evidence.update(status=device.status(), checks=device.checks)
     return evidence
 
@@ -170,11 +167,11 @@ def main():
     try:
         result = run(args.output)
         if (result["baseline"]["result"] != "committed" or result["normal"]["status"]["result"] != "rolled_back"
-                or result["attack"]["status"]["result"] != "recovery_failed"):
+                or result["attack"]["status"]["result"] != "rolled_back"):
             raise ValueError("one of the expected outcomes was not reproduced")
         print("Initialization-only: V3 committed (compatibility defect missed)")
         print("External verifier: V3 rejected, V2 recovered")
-        print("Signed V1 substituted: recovery refused before V1 check")
+        print("Signed V1 substituted: hash mismatch found, slot rebuilt from the backup, V2 restored")
         print(f"Evidence: {args.output / 'result.json'}")
         return 0
     except (OSError, ValueError) as exc:

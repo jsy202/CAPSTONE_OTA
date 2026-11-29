@@ -173,6 +173,9 @@ def test_recovery_refuses_tampered_previous_slot(device_type, releases, keys, tm
             with pytest.raises(SimulatedPowerLoss):
                 device.update(url + "/v2")
         (device.root / "slots/A/config.json").write_text("tampered")
+        (device.root / "slots/backup").chmod(0o755)        # with the backup ruined as well, nothing may be trusted
+        (device.root / "slots/backup/config.json").chmod(0o644)
+        (device.root / "slots/backup/config.json").write_text("tampered")
         with pytest.raises(ValueError, match="recovery"):
             device_type(device.root).update()
     assert device.status()["phase"] == "trial"

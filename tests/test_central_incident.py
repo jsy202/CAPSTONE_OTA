@@ -1,86 +1,82 @@
-"""Pi1's entry point: gateway + relayed V3 update + incident response in one process."""
+"""Pi1's entry point: gateway + relayed V3 update + closing the port when a slot was found tampered with."""
 import json
-import socket
 import sys
-import time
+
+import pytest
 
 from capstone_ota import central_incident
 from capstone_ota.cluster import ClusterDevice
 from test_bundle import keys, payload  # noqa: F401
 from test_device import serving
 from test_device_repair import VERIFIER, served  # noqa: F401
-from test_incident_responder import PASS_CHECK, ROOT, local_ssh, operate, start_server  # noqa: F401
-from test_order import make_keypair, order_keys  # noqa: F401
+
+ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
+
+# Call 1 is V3's trial: it plants a file in slot A (the open maintenance port) and reports failure.
+# The write-protected backup is left alone, so Pi2 can rebuild the slot by itself.
+TAMPER_SLOT_ONLY = (
+    "import sys, json, pathlib\n"
+    "counter = pathlib.Path(sys.argv[1])\n"
+    "n = int(counter.read_text()) if counter.exists() else 0\n"
+    "counter.write_text(str(n + 1))\n"
+    "if n == 1:\n"
+    "    (pathlib.Path(sys.argv[2]) / 'slots/A/planted.txt').write_text('planted')\n"
+    "print(json.dumps({'passed': n != 1}))\n"
+)
 
 
-def _argv(tmp_path, server_url, url, keys, order_keys, device, check, *extra):
+@pytest.fixture(autouse=True)
+def local_ssh(tmp_path, monkeypatch):
+    """'ssh' runs the remote command locally."""
+    shim_dir = tmp_path / "local-transport"
+    shim_dir.mkdir()
+    shim = shim_dir / "ssh"
+    shim.write_text('#!/usr/bin/env python3\nimport os,sys\nos.execv("/bin/sh",["sh","-c",sys.argv[-1]])\n')
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim_dir}:{__import__('os').environ['PATH']}")
+
+
+def _argv(tmp_path, url, keys, device, check):
     target = {"host": "local-pi2", "checkout": str(ROOT), "python": sys.executable, "root": str(device.root),
               "public_key": str(keys[1]), "check_command": check, "application": "ivi"}
     (tmp_path / "target.json").write_text(json.dumps(target))
-    return ["--server", server_url, "--vehicle", "PI2-001", "--target", str(tmp_path / "target.json"),
-            "--release-url", url + "/v3", "--release-public-key", str(keys[1]),
-            "--order-public-key", str(order_keys[1]), "--listen", "127.0.0.1:0", "--upstream", "127.0.0.1:9",
+    return ["--target", str(tmp_path / "target.json"), "--release-url", url + "/v3",
+            "--release-public-key", str(keys[1]), "--listen", "127.0.0.1:0", "--upstream", "127.0.0.1:9",
             "--gateway-log", str(tmp_path / "gateway.jsonl"), "--result-out", str(tmp_path / "result.json"),
-            "--decision-timeout", "20", "--poll-interval", "0.1", "--linger", "0", *extra]
+            "--linger", "0"]
 
 
-def test_failed_update_with_tampered_recovery_is_reported_and_restored(tmp_path, served, keys, order_keys):
+def _run(tmp_path, served, keys, script):
     root, counter = tmp_path / "device", tmp_path / "calls"
-    verifier = [sys.executable, "-c", VERIFIER, str(counter), str(root)]
+    verifier = [sys.executable, "-c", script, str(counter), str(root)]
     device = ClusterDevice(root, verifier_command=verifier)
-    server = start_server(tmp_path, served, order_keys[0], {"2.0.0": "v2"})
-    try:
-        with serving(served) as url:
-            device.update(url + "/v2", public_key=keys[1])
-            check = verifier  # V3's trial plants a file in the recovery slot, then reports failure
-            operate(server, "approve")
-            code = central_incident.main(_argv(tmp_path, f"http://127.0.0.1:{server.server_address[1]}", url,
-                                               keys, order_keys, device, check))
-        assert code == 0
-        result = json.loads((tmp_path / "result.json").read_text())
-        assert result["update"]["result"] == "recovery_failed"
-        assert result["response"]["action"] == "restored"
-        report = server.incidents[0]["report"]
-        assert report["expected_tree_sha256"] and report["observed_tree_sha256"] != report["expected_tree_sha256"]
-        assert result["gateway"]["open"] is False
-    finally:
-        server.shutdown()
-        server.server_close()
+    with serving(served) as url:
+        device.update(url + "/v2", public_key=keys[1])
+        code = central_incident.main(_argv(tmp_path, url, keys, device, verifier))
+    return code, json.loads((tmp_path / "result.json").read_text())
 
 
-def test_healthy_update_starts_no_incident(tmp_path, served, keys, order_keys):
+def test_a_tampered_slot_is_rebuilt_by_pi2_and_pi1_closes_the_port(tmp_path, served, keys):
+    code, result = _run(tmp_path, served, keys, TAMPER_SLOT_ONLY)
+    assert code == 0
+    assert result["update"]["result"] == "rolled_back" and result["update"]["restored_from_backup"] is True
+    assert result["response"] == {"action": "port_closed", "restored": True}
+    assert result["gateway"]["open"] is False
+
+
+def test_with_the_backup_ruined_too_pi1_closes_the_port_and_asks_for_maintenance(tmp_path, served, keys):
+    code, result = _run(tmp_path, served, keys, VERIFIER)
+    assert result["update"]["result"] == "recovery_failed"
+    assert result["response"]["action"] == "maintenance_required"
+    assert result["gateway"]["open"] is False
+
+
+def test_healthy_update_leaves_the_port_open(tmp_path, served, keys):
     root = tmp_path / "device"
     device = ClusterDevice(root)
-    server = start_server(tmp_path, served, order_keys[0], {"2.0.0": "v2"})
-    try:
-        with serving(served) as url:
-            device.update(url + "/v2", public_key=keys[1])
-            code = central_incident.main(_argv(tmp_path, f"http://127.0.0.1:{server.server_address[1]}", url,
-                                               keys, order_keys, device, PASS_CHECK))
-        assert code == 0 and server.incidents == []
-        result = json.loads((tmp_path / "result.json").read_text())
-        assert result["response"]["action"] == "none" and result["gateway"]["open"] is True
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-def test_gateway_stays_closed_while_lingering(tmp_path, served, keys, order_keys):
-    """After an incident the open port answers 'closed' for the linger window, then the process exits."""
-    root, counter = tmp_path / "device", tmp_path / "calls"
-    verifier = [sys.executable, "-c", VERIFIER, str(counter), str(root)]
-    device = ClusterDevice(root, verifier_command=verifier)
-    server = start_server(tmp_path, served, order_keys[0], {"2.0.0": "v2"})
-    try:
-        with serving(served) as url:
-            device.update(url + "/v2", public_key=keys[1])
-            operate(server, "reject")
-            started = time.monotonic()
-            central_incident.main(_argv(tmp_path, f"http://127.0.0.1:{server.server_address[1]}", url,
-                                        keys, order_keys, device, verifier, "--linger", "0.3"))
-            assert time.monotonic() - started >= 0.3
-        result = json.loads((tmp_path / "result.json").read_text())
-        assert result["response"]["action"] == "maintenance_required" and result["gateway"]["open"] is False
-    finally:
-        server.shutdown()
-        server.server_close()
+    with serving(served) as url:
+        device.update(url + "/v2", public_key=keys[1])
+        code = central_incident.main(_argv(tmp_path, url, keys, device, [sys.executable, "-c", "print('{\"passed\": true}')"]))
+    assert code == 0
+    result = json.loads((tmp_path / "result.json").read_text())
+    assert result["response"] == {"action": "none"} and result["gateway"]["open"] is True

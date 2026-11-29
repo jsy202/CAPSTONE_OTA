@@ -314,7 +314,7 @@ Item {
         interval: 200; running: true; repeat: false
         onTriggered: {
             var seen = {}
-            var kinds = ["preparing", "installed", "updated", "rollback", "rejected", "port_closed", "server_waiting", "server_approved", "server_rejected", "server_silent"]
+            var kinds = ["preparing", "installed", "updated", "rollback", "rejected", "tamper", "port_blocked", "policy_refused"]
             for (var i = 0; i < kinds.length; i++) {
                 band.pending = [{kind: kinds[i], transition: "V2 \\u2192 V3"}]
                 band.next()
@@ -332,9 +332,8 @@ Item {
     line = [row for row in done.stderr.splitlines() if 'HEADLINES:' in row][0]
     seen = json.loads(line.split('HEADLINES:', 1)[1])
     assert seen == {'preparing': '업데이트 시작', 'installed': '설치 완료',
-                    'updated': '업데이트 완료', 'rollback': '롤백 준비', 'rejected': '롤백 차단', 'port_closed': '디버깅 포트 차단',
-                    'server_waiting': '서버 승인 대기 중', 'server_approved': '서버 승인', 'server_rejected': '서버 거절',
-                    'server_silent': '서버 응답 없음'}, seen
+                    'updated': '업데이트 완료', 'rollback': '롤백 준비', 'rejected': '롤백 차단', 'tamper': 'V1 감지',
+                    'port_blocked': '디버깅 포트 차단', 'policy_refused': 'V2 거부'}, seen
 
 
 
@@ -467,3 +466,33 @@ console.log('ok');
 '''
     result = subprocess.run([node, '-e', script, str(helper)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_a_tampered_slot_found_on_pi2_is_announced_before_the_rollback_finishes_condition_a():
+    _node(r"""
+const state = {run: null, seen: 0, kinds: {}};
+const row = (stage, flags) => Object.assign({stage, version: '2.0.0', candidate: '3.0.0'}, flags || {});
+const hit = {restored_from_backup: true, port_blocked: true};
+const events = consume(state, {timeline_id: 'a', timeline: [row('metadata'), row('trial'), row('verify'), row('recover'),
+    row('recovery_verified', hit), row('rolled_back', hit)]});
+assert.deepStrictEqual(events.map(e => e.kind), ['preparing', 'installed', 'updated', 'tamper', 'port_blocked', 'restored']);
+""")
+
+
+def test_condition_b_announces_the_repair_and_the_closed_port_when_v3_is_committed():
+    _node(r"""
+const state = {run: null, seen: 0, kinds: {}};
+const row = (stage, flags) => Object.assign({stage, version: '2.0.0', candidate: '3.0.0'}, flags || {});
+const events = consume(state, {timeline_id: 'b', timeline: [row('metadata'), row('trial'), row('verify'),
+    row('committed', {restored_from_backup: true, port_blocked: true})]});
+assert.deepStrictEqual(events.map(e => e.kind), ['preparing', 'installed', 'updated', 'tamper', 'port_blocked']);
+""")
+
+
+def test_a_clean_run_announces_no_tamper():
+    _node(r"""
+const state = {run: null, seen: 0, kinds: {}};
+const events = consume(state, {timeline_id: 'c', timeline: ['metadata', 'trial', 'verify', 'rolled_back'].map(
+    stage => ({stage, version: '2.0.0', candidate: '3.0.0', restored_from_backup: false, port_blocked: false}))});
+assert.deepStrictEqual(events.map(e => e.kind), ['preparing', 'installed', 'updated', 'restored']);
+""")

@@ -1,11 +1,15 @@
-"""Real-board drill for the gateway incident response (laptop = attacker + control centre).
+"""Real-board drill of the poster scenario (laptop = attacker + release server).
 
     laptop --7400--> Pi1 gateway --10.77.0.x ethernet--> Pi2 maintenance service (not on Wi-Fi)
-    Pi1 central_incident: relays V3 to Pi2, closes the gate on recovery_failed, reports to the laptop,
-    restores V2 over a restricted SSH key only after a human-approved signed order.
+    Pi1 central_incident: relays V3 to Pi2 and closes the gate when Pi2 reports a tampered slot.
+    Pi2 rebuilds the slot from its write-protected backup by itself; nobody has to approve anything.
+
+    --scenario delay    (poster condition A) the map is opened, V3 delays the cluster, V3 is rolled back, final V2.
+    --scenario nodelay  (poster condition B) no map: V3 is healthy and committed; the tampered old slot is found and
+                        rebuilt before the commit, and a later signed V2 is refused by the version policy, final V3.
 
     python -m bench.incident_field setup    CONFIG        # idempotent board preparation
-    python -m bench.incident_field run      CONFIG --output DIR [--verdict forced|real] [--decision human|approve|reject]
+    python -m bench.incident_field run      CONFIG --output DIR [--verdict forced|real] [--scenario delay|nodelay]
     python -m bench.incident_field teardown CONFIG
 
 `--verdict forced` ends V3's trial with a scripted failure (the verdict is NOT a real CPU-contention
@@ -15,6 +19,8 @@ CONFIG is a JSON file kept outside Git (hosts, key paths); see CONFIG_KEYS.
 from __future__ import annotations
 
 import argparse
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import secrets
 import shlex
@@ -27,7 +33,6 @@ from pathlib import Path
 
 from capstone_ota.bundle import pack
 from capstone_ota.debug_port import push
-from capstone_ota.incident_server import IncidentServer
 from dashboard.ivi.build import payload
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -198,28 +203,12 @@ def wifi_address(board):
     return board.run("ip -4 -o addr show wlan0 | awk '{print $4}' | cut -d/ -f1").stdout.strip()
 
 
-def make_order_keys(directory):
-    """A fresh signing key pair for this run's control centre: private key (0600) and public key, as PEM files."""
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    private_path, public_path = Path(directory) / "order.key", Path(directory) / "order.pub"
-    private = Ed25519PrivateKey.generate()
-    private_path.touch(mode=0o600)                     # owner-only before the key is written, not after
-    private_path.write_bytes(private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                                   serialization.NoEncryption()))
-    private_path.chmod(0o600)
-    public_path.write_bytes(private.public_key().public_bytes(serialization.Encoding.PEM,
-                                                              serialization.PublicFormat.SubjectPublicKeyInfo))
-    return private_path, public_path
-
-
-def decide(host, incident, decision):
-    """Click "approve" or "reject" for one incident on the control centre (what the person does in the browser)."""
-    import http.client
-    connection = http.client.HTTPConnection(host, SERVER_PORT, timeout=10)
-    connection.request("POST", f"/incidents/{incident}/{decision}")
-    connection.getresponse().read()
-    connection.close()
+def serve_releases(directory, host, port):
+    """The laptop's plain OTA release server (signed releases under DIRECTORY/releases/...). Nothing is asked of a person."""
+    class Quiet(SimpleHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+    return ThreadingHTTPServer((host, port), partial(Quiet, directory=str(directory)))
 
 
 PROFILE_HOLD = RUNTIME + "/profile.hold"       # while this file exists on Pi1 the simulated vehicle stands still
@@ -463,12 +452,8 @@ def start_screen(boards, pi3_ip, log, interval=0.1, ivi_ui=None, virtual=False, 
         log("[screen] cockpit feeder + fullscreen monitoring screen started on Pi2's HDMI monitor")
 
 
-INCIDENT_LINES = {   # what the vehicle says while the control centre decides on the restore
-    "incident_reported": "서버에 사고 보고 전송 · 서버 승인 대기 중",
-    "incident_approved": "서버 승인됨 · 복원 진행",
-    "incident_rejected": "서버 거절됨 · 정비 필요",
-    "incident_timeout": "서버 응답 없음 (시간 초과) · 정비 필요",
-    "incident_unreachable": "서버에 연결할 수 없음 · 정비 필요",
+TAMPER_LINES = {   # what the vehicle says once a tampered slot was found
+    "tamper_detected": "V1 감지 · 해시 불일치 · 디버깅 포트 차단",
 }
 
 
@@ -476,9 +461,9 @@ def port_line(entry):
     """One short cockpit line for a gateway log entry, or None for noise (a bare port probe has no payload)."""
     if entry.get("event") == "gateway_closed":
         return "디버깅 포트 닫힘"
-    wait = INCIDENT_LINES.get(entry.get("event"))
-    if wait:
-        return wait
+    said = TAMPER_LINES.get(entry.get("event"))
+    if said:
+        return said
     if entry.get("event") != "request" or not entry.get("slot"):
         return None
     source = str(entry.get("source", "?")).rsplit(":", 1)[0]
@@ -499,29 +484,18 @@ def show_port(pi2, text):
     pi2.run("sudo mkdir -p /run/cockpit && sudo tee -a /run/cockpit/extra.jsonl >/dev/null", data=row + "\n", check=False, timeout=20)
 
 
-def relay_lines(entries, state):
-    """The cockpit lines for new gateway log entries. After the control centre REJECTED the restore, the gateway's closing
-    gets no "port closed" line (it is a popup on the cockpit): nothing was restored, so there is nothing to celebrate.
-    `state` carries the rejection across polls."""
-    lines = []
-    for entry in entries:
-        if entry.get("event") == "incident_rejected":
-            state["rejected"] = True
-        if entry.get("event") == "gateway_closed" and state.get("rejected"):
-            continue
-        text = port_line(entry)
-        if text:
-            lines.append(text)
-    return lines
+def relay_lines(entries):
+    """The cockpit lines for new gateway log entries."""
+    return [text for text in map(port_line, entries) if text]
 
 
 def watch_gateway(pi1, pi2, stop):
     """Relay what Pi1's real gateway log says to the Pi2 cockpit, once per entry."""
-    seen, state = 0, {"rejected": False}
+    seen = 0
     while not stop.is_set():
         try:
             lines = pi1.run(f"cat {RUNTIME}/gateway.jsonl 2>/dev/null", check=False, timeout=15).stdout.splitlines()
-            for text in relay_lines([json.loads(line) for line in lines[seen:]], state):
+            for text in relay_lines([json.loads(line) for line in lines[seen:]]):
                 show_port(pi2, text)
             seen = len(lines)
         except (ValueError, OSError, subprocess.SubprocessError):
@@ -690,7 +664,7 @@ def baseline_version(config):
 
 
 def release_labels(config):
-    """Incident server: committed version -> release directory that repairs it."""
+    """Committed version -> release directory name (used for the product names on screen)."""
     return {baseline_version(config): "v2"}
 
 
@@ -713,8 +687,50 @@ def require_baseline(status, config):
         raise SystemExit(f"Pi2 IVI is not at a stable baseline {wanted}: " + json.dumps(status))
 
 
-def run(config, boards, output, verdict="forced", decision="human", attack=True, log=print, screen=False,
-        map_trigger="script", virtual_screen=False, vulnerable=False):
+DELAY_PHASES = ("before", "during", "after")   # before the problem, while it lasts, after it was dealt with
+AFTER_SAMPLE_SECONDS = 20.0                    # sampling goes on this long once the problem is dealt with
+
+
+def summarize_delay(samples):
+    """Per phase: how many delay readings, mean, median, max, how many were over the 100 ms limit, and how many were
+    missing. A missing reading (no answer paired yet) is counted as missing, never as a delay of zero."""
+    summary = {}
+    for phase in DELAY_PHASES:
+        rows = [row.get("delay_ms") for row in samples if row.get("phase") == phase]
+        values = sorted(float(v) for v in rows if v is not None)
+        middle = len(values) // 2
+        summary[phase] = {
+            "samples": len(values),
+            "mean_ms": round(sum(values) / len(values), 1) if values else None,
+            "median_ms": (values[middle] if len(values) % 2 else (values[middle - 1] + values[middle]) / 2) if values else None,
+            "max_ms": values[-1] if values else None,
+            "over_100_ms": sum(1 for v in values if v > 100.0),
+            "missing": len(rows) - len(values)}
+    return summary
+
+
+def write_delay_log(directory, samples):
+    """delay-log.csv: every Pi3 delay reading of the run with the phase it was taken in."""
+    path = Path(directory) / "delay-log.csv"
+    lines = ["t,phase,delay_ms,state"]
+    for row in samples:
+        delay = "" if row.get("delay_ms") is None else row["delay_ms"]
+        lines.append(f"{row.get('t')},{row.get('phase')},{delay},{row.get('state') or ''}")
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def offer_old_release(pi1, release_url, log=print):
+    """Poster condition B, last step: a validly signed V2 is offered after V3 became final; the version policy must refuse it."""
+    command = shlex.join([PY, "-m", "capstone_ota", "forward", release_url, "--public-key", RUNTIME + "/ivi-public.pem",
+                          "--target", RUNTIME + "/target.json", "--bind", PI1_ETH, "--advertise", PI1_ETH])
+    answer = pi1.run(f"cd {RUNTIME} && {command} 2>&1", check=False, timeout=400)
+    refused = answer.returncode != 0
+    return {"refused": refused, "output": answer.stdout.strip()[-400:]}
+
+
+def run(config, boards, output, verdict="forced", attack=True, log=print, screen=False,
+        map_trigger="script", virtual_screen=False, vulnerable=False, scenario="delay"):
     output = Path(output).absolute()
     output.mkdir(parents=True, exist_ok=False)
     pi1, pi2 = boards["pi1"], boards["pi2"]
@@ -748,20 +764,19 @@ def run(config, boards, output, verdict="forced", decision="human", attack=True,
     pack(staging, output / "attack/v1", attack_as, 1, key)
     archive = output / "attack/v1/app.tar.gz"
 
-    # Control centre on the laptop; Pi1 reports to it over Wi-Fi.
-    order_key, order_pub = make_order_keys(output)
-    server = IncidentServer((laptop, SERVER_PORT), releases / "releases", output / "incidents.json", order_key,
-                            release_labels(config), order_lifetime=600.0)
+    # The laptop only serves the signed releases; Pi1 downloads from it over Wi-Fi (nobody approves anything).
+    server = serve_releases(releases, laptop, SERVER_PORT)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     server_url = f"http://{laptop}:{SERVER_PORT}"
-    note("control_centre", url=server_url)
+    note("release_server", url=server_url)
 
     gateway_stop = threading.Event()
     hold_stop = threading.Event()        # ends the thread that holds the simulated car still during a rollback
-    result = {"verdict_mode": verdict, "forced_verdict": verdict == "forced", "steps": steps}
+    result = {"verdict_mode": verdict, "forced_verdict": verdict == "forced", "scenario": scenario, "steps": steps}
     try:
         # Pi2: maintenance service on the Pi1 link only; gate pinned for exactly this run.
         pi2.run("sudo systemctl stop field-maintenance.service 2>/dev/null; true", check=False)
+        pi2.run(f"sudo rm -f {IVI_ROOT}/debug_port.closed")   # a service-centre action: the port may be used again for this drill
         pi2.run(f"sudo systemd-run --quiet --collect --unit field-maintenance {PY} -m capstone_ota.debug_port "
                 f"--device-root {IVI_ROOT} --bind {PI2_ETH} --port {MAINTENANCE_PORT}")
         if verdict == "forced":
@@ -785,16 +800,15 @@ def run(config, boards, output, verdict="forced", decision="human", attack=True,
 
         # Pi1: target, keys, and the one process that runs gateway + relay + responder.
         pi1.write(RUNTIME + "/ivi-public.pem", (releases / "keys/ivi-public.pem").read_text())
-        pi1.write(RUNTIME + "/order-public.pem", order_pub.read_text())
         pi1.write(RUNTIME + "/target.json", json.dumps(target_for(trial, recheck, recheck_update=recheck)))
         pi1.run(f"rm -f {RUNTIME}/result.json {RUNTIME}/gateway.jsonl {RUNTIME}/central.log")
         command = shlex.join([
-            PY, "-m", "capstone_ota.central_incident", "--server", server_url, "--vehicle", "PI2-001",
+            PY, "-m", "capstone_ota.central_incident",
             "--target", RUNTIME + "/target.json", "--release-url", server_url + "/releases/v3",
-            "--release-public-key", RUNTIME + "/ivi-public.pem", "--order-public-key", RUNTIME + "/order-public.pem",
+            "--release-public-key", RUNTIME + "/ivi-public.pem",
             "--listen", f"0.0.0.0:{GATEWAY_PORT}", "--upstream", f"{PI2_ETH}:{MAINTENANCE_PORT}",
             "--gateway-log", RUNTIME + "/gateway.jsonl", "--result-out", RUNTIME + "/result.json",
-            "--bind", PI1_ETH, "--advertise", PI1_ETH, "--decision-timeout", "900", "--linger", "60"])
+            "--bind", PI1_ETH, "--advertise", PI1_ETH, "--linger", "60"])
         pi1.run(f"nohup setsid {command} > {RUNTIME}/central.log 2>&1 < /dev/null & echo started")
         pi1_wifi = wifi_address(pi1)
         if not wait_for(lambda: reachable(pi1_wifi, GATEWAY_PORT), 30):
@@ -813,23 +827,42 @@ def run(config, boards, output, verdict="forced", decision="human", attack=True,
         note("v3_in_trial", seen=bool(in_trial))
         timeline, watching = [], {"on": True}
 
+        def finish_delay_log():
+            if verdict != "real":
+                return
+            result["delay_phases"] = summarize_delay(timeline)
+            result["delay_log"] = str(write_delay_log(output, timeline))
+            for name, row in result["delay_phases"].items():
+                note("delay_" + name, **row)
+        phase = {"name": "before"}       # the delay log's phase: set to "during" when the problem starts, "after" when it is dealt with
+
         def watch():
             while watching["on"]:
                 v = pi3_verdict(boards["pi3"]) if verdict == "real" else None
                 if v:
-                    timeline.append({"t": time.time(), **{k: v.get(k) for k in (
+                    timeline.append({"t": time.time(), "phase": phase["name"], "delay_ms": v.get("recent_delay_ms"),
+                                     **{k: v.get(k) for k in (
                         "state", "cls", "fired", "confirm_t", "monitored_s", "recent_delay_ms", "bus_speed", "bus_stopped_s")}})
-                time.sleep(2.0)
+                time.sleep(0.5)
+
+        def phase_to(name):
+            phase["name"] = name
+            note("delay_phase", phase=name)
         threading.Thread(target=watch, daemon=True).start()
         if attack:
             result["attack_slot"] = attack_slot
             result["attack_response"] = push(pi1_wifi, GATEWAY_PORT, attack_slot, archive)
             note("attack_through_gateway", response=result["attack_response"])
-        if verdict == "real":
+            if scenario == "nodelay":
+                phase_to("during")           # condition B has no delay problem: the attack is what happens
+        if verdict == "real" and scenario == "nodelay":
+            note("map_not_opened", message="condition B: nobody opens the map, V3 stays fast")
+        elif verdict == "real":
             if map_trigger == "script":
                 time.sleep(8)
                 pi2.run(f"touch {MAP_FLAG}")  # the map screen opens: V3's background workers start
                 note("map_opened", flag=MAP_FLAG, by="script")
+                phase_to("during")
             else:
                 note("waiting_for_map_click", message="Tap the navigation (map) tile on Pi2's screen; "
                      "that tap opens the map and starts the CPU contention.")
@@ -843,6 +876,7 @@ def run(config, boards, output, verdict="forced", decision="human", attack=True,
                 wait_for_map_click(lambda: (lambda r: r.stdout if r.returncode == 0 else None)(
                     pi2.run(f"cat {MAP_FLAG}", check=False)), 900, 1.0)
                 note("map_opened", flag=MAP_FLAG, by=map_trigger)
+                phase_to("during")
         if vulnerable:
             # The defence is off: the rollback lands on the attacker's image, so there is no incident to wait for.
             settled = wait_for(lambda: (lambda s: s if s.get("phase") == "stable" else None)(pi2_status(pi2)), 600, 3.0)
@@ -850,35 +884,37 @@ def run(config, boards, output, verdict="forced", decision="human", attack=True,
                                             "events": pi2.run(f"sudo grep -c VULNERABLE_MODE_RECOVERY_UNVERIFIED {IVI_ROOT}/events.jsonl 2>/dev/null; true",
                                                               check=False).stdout.strip()}
             note("vulnerable_outcome", settled=bool(settled))
+            phase_to("after")
             time.sleep(VULNERABLE_HOLD_SECONDS)  # keep the screen up: this is the picture the user sees if the defence fails
             note("final", status=shown_status(config, pi2_status(pi2)))   # the recorder stops here, before the boards are shut down
             watching["on"] = False
             result["verdict_timeline"] = timeline
+            finish_delay_log()
             return result
-        incident = wait_for(lambda: server.incidents, 240 if verdict == "forced" else 600) if attack else None
-        if attack and not incident:
-            raise SystemExit("no incident reached the control centre")
-        if attack:
-            note("incident_reported", id=incident[0]["id"], status=incident[0]["status"])
-        if attack and decision == "human":
-            note("waiting_for_human", url=server_url + "/")
-        elif attack:
-            decide(laptop, incident[0]["id"], decision)
-            note("auto_decision", decision=decision)
         done = wait_for(lambda: pi1.run(f"cat {RUNTIME}/result.json 2>/dev/null", check=False).stdout.strip(), 1200, 2.0)
         if not done:
             raise SystemExit("Pi1 produced no result: " + pi1.run(f"tail -8 {RUNTIME}/central.log", check=False).stdout)
         result["pi1"] = json.loads(done)
-        watching["on"] = False
-        result["verdict_timeline"] = timeline
+        phase_to("after")
+        note("pi1_response", action=result["pi1"].get("response", {}).get("action"),
+             restored=result["pi1"].get("response", {}).get("restored"))
         if attack:
             result["reattack_response"] = push(pi1_wifi, GATEWAY_PORT, attack_slot, archive)
             note("reattack_through_closed_gate", response=result["reattack_response"])
         result["gateway_log"] = [json.loads(line) for line in pi1.run(f"cat {RUNTIME}/gateway.jsonl").stdout.splitlines()]
         result["pi2_final"] = pi2_status(pi2)
-        result["incident_record"] = server.incidents
+        if scenario == "nodelay":
+            show_port(pi2, "V2 제시됨 (서명 유효) · 이미 V3 확정 · 버전 정책으로 거부")
+            result["old_release_offer"] = offer_old_release(pi1, server_url + "/releases/v2", log)
+            note("v2_offered_after_commit", refused=result["old_release_offer"]["refused"])
+            result["pi2_final"] = pi2_status(pi2)
         if screen and verdict == "real":
             time.sleep(DRIVE_OFF_VIEW_SECONDS)   # rollback and check are done: the car drives off from 0 (the hold is released)
+        elif verdict == "real":
+            time.sleep(AFTER_SAMPLE_SECONDS)
+        watching["on"] = False
+        result["verdict_timeline"] = timeline
+        finish_delay_log()
         note("final", status=shown_status(config, result["pi2_final"]))
     finally:
         if vulnerable:
@@ -909,7 +945,8 @@ def main(argv=None) -> int:
     parser.add_argument("config", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--verdict", choices=["forced", "real"], default="forced")
-    parser.add_argument("--decision", choices=["human", "approve", "reject"], default="human")
+    parser.add_argument("--scenario", choices=["delay", "nodelay"], default="delay",
+                        help="delay: poster condition A (map opened, rollback, final V2); nodelay: condition B (V3 stays, final V3)")
     parser.add_argument("--no-attack", action="store_true", help="only watch the real detection and the normal rollback")
     parser.add_argument("--screen", action="store_true", help="show the whole cockpit on Pi2's HDMI monitor (needs --verdict real)")
     parser.add_argument("--virtual-screen", action="store_true", help="no monitor: run the cockpit on a private virtual display on Pi2 (implies --screen)")
@@ -930,8 +967,8 @@ def main(argv=None) -> int:
     else:
         if args.output is None:
             parser.error("run needs --output")
-        outcome = run(config, boards, args.output, args.verdict, args.decision, attack=not args.no_attack, screen=args.screen, virtual_screen=args.virtual_screen,
-                       map_trigger=args.map_trigger, vulnerable=args.vulnerable)
+        outcome = run(config, boards, args.output, args.verdict, attack=not args.no_attack, screen=args.screen, virtual_screen=args.virtual_screen,
+                       map_trigger=args.map_trigger, vulnerable=args.vulnerable, scenario=args.scenario)
         print(json.dumps({"final": shown_status(config, outcome.get("pi2_final") or {}), "forced_verdict": outcome["forced_verdict"]}))
     return 0
 

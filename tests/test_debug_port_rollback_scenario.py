@@ -86,17 +86,13 @@ def _run(tmp_path, two_releases, keys, recovery_verification):
             "current_slot": (device_root / "current").readlink().name}
 
 
-def test_defended_rollback_blocks_the_planted_recovery_image(tmp_path, two_releases, keys):
+def test_defended_rollback_repairs_the_planted_slot_from_the_backup(tmp_path, two_releases, keys):
     outcome = _run(tmp_path, two_releases, keys, recovery_verification=True)
-    assert outcome["raised"] and "recovery failed" in outcome["raised"]
-    assert outcome["cause"] and "tree hash mismatch" in outcome["cause"]
-    # Pi3 blessed the V2 baseline, then flagged the V3 trial; never asked to bless the
-    # swapped recovery slot, because _verify_record rejected it first.
-    assert outcome["verifier_calls"] == 2
-    # The attack did land on disk (the open port can't be stopped from writing) --
-    # the defense is that `current` was never switched to it.
-    assert outcome["active_slot_has_plant"] is True
-    assert outcome["current_slot"] == "B"  # still pointed at the (now-stuck) V3 trial slot, not the plant
+    assert outcome["raised"] is None                  # the rollback finished by itself
+    # Baseline, V3's trial, then the re-check of the restored V2 (which is the real V2 again).
+    assert outcome["verifier_calls"] == 3
+    assert outcome["active_slot_has_plant"] is False  # the swapped image is gone: slot A was rebuilt from the backup
+    assert outcome["current_slot"] == "A"
 
 
 def test_vulnerable_mode_lets_the_planted_image_through(tmp_path, two_releases, keys):

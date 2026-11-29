@@ -46,6 +46,12 @@ class _Handler(socketserver.StreamRequestHandler):
         # how long one stalled client can tie up a thread, or enough of them stop the
         # port from accepting the next (real) connection.
         self.connection.settimeout(self.server.connection_timeout)
+        if (self.server.device_root / "debug_port.closed").exists():   # Pi2 found a tampered slot: the port is shut
+            try:
+                self.wfile.write(b"ERROR debug port closed\n")
+            except OSError:
+                pass
+            return
         try:
             name = self.rfile.readline(8).decode().strip()
             target = slot_path(self.server.device_root, name)

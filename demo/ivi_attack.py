@@ -109,7 +109,8 @@ def run(output, scenario='all'):
         evidence = json.loads((output / 'attack-evidence.json').read_text())
         evidence['old_app_executed'] = old_marker.exists()
         result['attack_evidence'] = evidence
-        assert result['attack']['result'] == 'recovery_failed' and evidence['old_app_executed'] is False, result['attack']
+        assert (result['attack']['result'] == 'rolled_back' and result['attack']['restored_from_backup'] is True
+                and evidence['old_app_executed'] is False), result['attack']
     (output / 'result.json').write_text(json.dumps(result, indent=2))
     return result
 

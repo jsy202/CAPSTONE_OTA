@@ -57,6 +57,9 @@ function consume(state, ota, labels) {
     }
     for (; state.seen < ota.timeline.length; state.seen++) {
         var row = ota.timeline[state.seen], s = row.stage;
+        // Pi2 found a slot that no longer matched its recorded hash (V1 planted) and rebuilt it from the backup; it also
+        // shut its own maintenance port. Said once, at the first row that carries it (before the rollback ends).
+        if (row.restored_from_backup === true) { add("tamper", row); if (row.port_blocked === true) add("port_blocked", row); }
         // The device writes `metadata` before it knows the candidate (it arrives with `signature_verified`): the start
         // alert waits for it, so it always reads "V2 → V3" and not "V2" or "V2 → V3" depending on when the screen looked.
         if (state.prep && row.candidate) { add("preparing", {version: state.prep.version, candidate: row.candidate}); state.prep = null; }
