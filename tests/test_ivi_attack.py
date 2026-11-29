@@ -9,7 +9,8 @@ def test_ivi_security_fixture_blocks_authentic_old_release_without_a_cluster(tmp
     assert result['compatible']['target'] == 'ivi'
     assert result['compatible']['version'] == '3.0.0'
     assert result['attack']['target'] == 'ivi'
-    assert result['attack']['result'] == 'recovery_failed'
+    assert result['attack']['result'] == 'rolled_back'
+    assert result['attack']['restored_from_backup'] is True
     assert result['attack']['min_svn'] == 2
     assert result['attack']['verification'][0]['error'] == 'ATTACK_FIXTURE_ROLLBACK_REQUEST'
     assert result['attack_evidence']['old_signature_valid'] is True

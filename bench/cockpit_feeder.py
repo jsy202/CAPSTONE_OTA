@@ -24,6 +24,8 @@ EVENT_TEXT = {
     'recovery_verified': '롤백: 이전 버전 검사 통과',
     'recovery_failed': '롤백 실패: 수동 점검 필요',
     'service_stopped_after_recovery_failure': '보호: 실패한 앱을 중지함',
+    'slot_restored_from_backup': '복구: 변조된 슬롯을 백업 V2로 되살림',
+    'old_slot_mismatch_unrepaired': '경고: 이전 슬롯 해시 불일치, 복구 못 함',
     'repair_started': '복원: 승인된 릴리스를 다시 설치하는 중',
     'repair_installed': '복원: 설치 완료',
     'repair_rejected': '복원: 거부됨',

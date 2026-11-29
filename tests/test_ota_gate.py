@@ -93,14 +93,3 @@ def test_the_relays_real_update_command_passes_the_gate():
               "public_key": CONFIG["update"]["public_key"], "check_command": CHECK, "application": "ivi"}
     original = "cd " + shlex.quote(CONFIG["checkout"]) + " && " + shlex.join([*target_command(target), "http://10.77.0.1:7"])
     assert ota_gate.allowed(original, CONFIG) is not None
-
-
-def test_the_responders_real_command_passes_the_gate():
-    """Agreement test: what Pi1 sends is exactly what Pi2's gate pins (otherwise only a real board would notice)."""
-    from capstone_ota.incident_responder import IncidentResponder
-    responder = IncidentResponder.__new__(IncidentResponder)
-    responder.target = {"host": "pi2", "checkout": CONFIG["checkout"], "python": CONFIG["python"],
-                        "root": CONFIG["root"], "public_key": "/opt/key.pub", "check_command": CHECK,
-                        "application": "ivi"}
-    ssh = responder._repair_command("http://10.77.0.1:5555")
-    assert ota_gate.allowed(ssh[-1], CONFIG) is not None

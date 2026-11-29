@@ -13,7 +13,7 @@ from test_bundle import keys, payload  # Shared real signed-payload fixtures.
 from test_device import serving  # Shared local-HTTP release server.
 
 # Call 0 blesses the V2 baseline, call 1 is V3's trial: it plants a file in the recovery
-# slot (stand-in for the open maintenance port) and reports failure; later calls pass.
+# slot and the backup (stand-in for the open maintenance port) and reports failure; later calls pass.
 VERIFIER = (
     "import sys, json, pathlib\n"
     "counter = pathlib.Path(sys.argv[1])\n"
@@ -21,6 +21,10 @@ VERIFIER = (
     "counter.write_text(str(n + 1))\n"
     "if n == 1:\n"
     "    (pathlib.Path(sys.argv[2]) / 'slots/A/planted.txt').write_text('planted')\n"
+    "    backup = pathlib.Path(sys.argv[2]) / 'slots/backup'\n"
+    "    if backup.exists():\n"
+    "        backup.chmod(0o755)\n"
+    "        (backup / 'planted.txt').write_text('planted')\n"      # the attacker also ruins the backup: no automatic repair
     "print(json.dumps({'passed': n != 1}))\n"
 )
 

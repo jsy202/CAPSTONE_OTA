@@ -8,7 +8,6 @@ import pytest
 
 from bench import incident_field as field
 from capstone_ota import ota_gate
-from capstone_ota.incident_responder import IncidentResponder
 from capstone_ota.relay import target_command
 
 
@@ -22,13 +21,6 @@ def test_the_gate_allows_the_update_pi1_sends():
     assert ota_gate.allowed(_remote(target_command(field.target_for(trial))), config) is not None
 
 
-def test_the_gate_allows_the_repair_pi1_sends():
-    trial = field.forced_failure(25)
-    config = field.gate_config(trial, field.passing_recheck())
-    responder = IncidentResponder.__new__(IncidentResponder)
-    responder.target = field.target_for(trial)  # the update's check differs from the repair's re-check
-    ssh = responder._repair_command("http://" + field.PI1_ETH + ":4321")
-    assert ota_gate.allowed(ssh[-1], config) is not None
 
 
 def test_the_gate_refuses_an_update_with_another_check():
@@ -37,14 +29,6 @@ def test_the_gate_refuses_an_update_with_another_check():
     assert ota_gate.allowed(_remote(target_command(field.target_for(other))), config) is None
 
 
-def test_the_gate_allows_the_real_probation_update_and_its_recheck():
-    trial = field.probation_command("172.20.10.4")
-    recheck = field.probation_command("172.20.10.4", probation=20, max_total=120, trace="recheck-trace.jsonl")
-    config = field.gate_config(trial, recheck)
-    assert ota_gate.allowed(_remote(target_command(field.target_for(trial, recheck))), config) is not None
-    responder = IncidentResponder.__new__(IncidentResponder)
-    responder.target = field.target_for(trial, recheck)
-    assert ota_gate.allowed(responder._repair_command("http://" + field.PI1_ETH + ":4321")[-1], config) is not None
 
 
 def test_probation_runs_on_the_instrument_cores_and_reads_the_monitor_files():
@@ -460,25 +444,8 @@ def test_the_gate_allows_an_update_whose_post_rollback_recheck_is_its_own_comman
     assert ota_gate.allowed(_remote(target_command(field.target_for(trial, recheck, recheck_update=longer))), config) is None
 
 
-def test_the_gate_still_allows_the_repair_when_the_update_has_its_own_recheck_command():
-    """The repair command is derived from the update command; the update's --recheck-command must not leak into it
-    (the gate refused the human-approved restore: 'restore failed: actor exited unsuccessfully')."""
-    trial = field.probation_command("172.20.10.4")
-    recheck = field.probation_command("172.20.10.4", probation=20, max_total=120, trace="recheck-trace.jsonl")
-    config = field.gate_config(trial, recheck, recheck_update=recheck)
-    responder = IncidentResponder.__new__(IncidentResponder)
-    responder.target = field.target_for(trial, recheck, recheck_update=recheck)
-    command = responder._repair_command("http://" + field.PI1_ETH + ":4321")[-1]
-    assert "--recheck-command" not in command
-    assert ota_gate.allowed(command, config) is not None
 
 
-def test_the_wait_for_the_control_centre_shows_on_the_cockpit():
-    assert field.port_line({"event": "incident_reported", "id": "INC-0001"}) == "서버에 사고 보고 전송 · 서버 승인 대기 중"
-    assert field.port_line({"event": "incident_approved"}) == "서버 승인됨 · 복원 진행"
-    assert field.port_line({"event": "incident_rejected"}) == "서버 거절됨 · 정비 필요"
-    assert field.port_line({"event": "incident_timeout"}) == "서버 응답 없음 (시간 초과) · 정비 필요"
-    assert field.port_line({"event": "incident_unreachable"}) == "서버에 연결할 수 없음 · 정비 필요"
 
 
 class _Board:
@@ -496,35 +463,8 @@ def test_every_board_asks_for_its_wifi_address_the_same_way():
     assert "wlan0" in board.commands[0]
 
 
-def test_the_control_centre_key_pair_is_written_private_to_the_owner(tmp_path):
-    from capstone_ota.order import verify_order  # noqa: F401  (the pair must be one the control centre can use)
-    private, public = field.make_order_keys(tmp_path)
-    assert private.stat().st_mode & 0o777 == 0o600
-    assert b"BEGIN PRIVATE KEY" in private.read_bytes() and b"BEGIN PUBLIC KEY" in public.read_bytes()
 
 
-def test_a_decision_is_posted_to_the_incident_of_the_control_centre(monkeypatch):
-    seen = []
-
-    class Conn:
-        def __init__(self, host, port, timeout):
-            seen.append((host, port))
-
-        def request(self, method, path):
-            seen.append((method, path))
-
-        def getresponse(self):
-            return type("R", (), {"read": lambda self: b""})()
-
-        def close(self):
-            pass
-
-    import http.client
-    monkeypatch.setattr(http.client, "HTTPConnection", Conn)
-    field.decide("10.0.0.1", "INC-0001", "reject")
-    field.decide("10.0.0.1", "INC-0002", "approve")
-    assert seen[1] == ("POST", "/incidents/INC-0001/reject") and seen[3] == ("POST", "/incidents/INC-0002/approve")
-    assert seen[0] == ("10.0.0.1", field.SERVER_PORT)
 
 
 def test_an_install_that_was_never_seen_standing_does_not_block_the_rollback_hold():
@@ -600,15 +540,6 @@ def test_the_map_tap_delay_can_be_shortened_in_the_config():
     assert 'config.get("map_lead", POINTER_LEAD_SECONDS)' in source
 
 
-def test_no_port_closed_popup_after_the_control_centre_rejected_the_restore():
-    approved = [{"event": "incident_reported"}, {"event": "incident_approved"}, {"event": "gateway_closed"}]
-    rejected = [{"event": "incident_reported"}, {"event": "incident_rejected"}, {"event": "gateway_closed"}]
-    assert field.relay_lines(approved, {"rejected": False})[-1] == "디버깅 포트 닫힘"          # the popup comes after a restore
-    lines = field.relay_lines(rejected, {"rejected": False})
-    assert lines == ["서버에 사고 보고 전송 · 서버 승인 대기 중", "서버 거절됨 · 정비 필요"]
-    state = {"rejected": False}                    # the rejection and the closing may arrive in different polls
-    assert field.relay_lines(rejected[:2], state)[-1] == "서버 거절됨 · 정비 필요"
-    assert field.relay_lines(rejected[2:], state) == []
 
 
 # ---- the map tap must land on V3's screen, not on V2's ----
@@ -634,3 +565,79 @@ def test_a_map_that_never_opens_after_every_tap_is_an_error():
     with pytest.raises(SystemExit, match="map"):
         field.open_map_by_pointer(lambda: json.dumps({"map_enabled": True}), lambda: None, lambda: None,
                                   lead=0, settle=0, ready_timeout=1, check_timeout=0.05, interval=0.01, tries=2)
+
+
+def test_the_cockpit_says_when_a_tampered_slot_was_found_and_the_port_closed():
+    assert field.port_line({"event": "tamper_detected", "restored": True}) == "V1 감지 · 해시 불일치 · 디버깅 포트 차단"
+    assert field.relay_lines([{"event": "tamper_detected"}, {"event": "gateway_closed"}]) == [
+        "V1 감지 · 해시 불일치 · 디버깅 포트 차단", "디버깅 포트 닫힘"]
+
+
+def test_the_laptop_serves_the_signed_releases_and_asks_nobody(tmp_path):
+    (tmp_path / "releases" / "v3").mkdir(parents=True)
+    (tmp_path / "releases" / "v3" / "release.json").write_text("{}")
+    server = field.serve_releases(tmp_path, "127.0.0.1", 0)
+    import threading, urllib.request
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/releases/v3/release.json") as answer:
+            assert answer.read() == b"{}"
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert not hasattr(field, "decide") and not hasattr(field, "make_order_keys")
+
+
+def test_an_old_signed_release_offered_after_the_commit_must_be_refused():
+    class Pi1:
+        def __init__(self, code, out):
+            self.code, self.out, self.commands = code, out, []
+
+        def run(self, command, **_):
+            self.commands.append(command)
+            return type("R", (), {"stdout": self.out, "returncode": self.code})()
+
+    refused = Pi1(1, "OTA error: release security version is below the committed floor")
+    answer = field.offer_old_release(refused, "http://172.20.10.14:8080/releases/v2")
+    assert answer["refused"] is True and "floor" in answer["output"]
+    assert "capstone_ota forward http://172.20.10.14:8080/releases/v2" in refused.commands[0]
+    assert field.offer_old_release(Pi1(0, "{}"), "http://x/releases/v2")["refused"] is False   # accepting it would be a failure of the demo
+
+
+# ---- the delay log: before the problem, during it, after it ----
+
+def test_delay_samples_are_summarised_per_phase():
+    samples = ([{"phase": "before", "delay_ms": v} for v in (4, 6, 8)]
+               + [{"phase": "during", "delay_ms": v} for v in (120, 900, 1850, None)]
+               + [{"phase": "after", "delay_ms": v} for v in (7, 5)])
+    summary = field.summarize_delay(samples)
+    assert summary["before"] == {"samples": 3, "mean_ms": 6.0, "median_ms": 6.0, "max_ms": 8.0, "over_100_ms": 0, "missing": 0}
+    assert summary["during"]["max_ms"] == 1850.0 and summary["during"]["over_100_ms"] == 3 and summary["during"]["missing"] == 1
+    assert summary["during"]["samples"] == 3                       # a missing reading is not a delay of zero
+    assert summary["after"]["mean_ms"] == 6.0
+
+
+def test_a_phase_without_readings_says_so_instead_of_zero():
+    summary = field.summarize_delay([{"phase": "before", "delay_ms": None}])
+    assert summary["before"] == {"samples": 0, "mean_ms": None, "median_ms": None, "max_ms": None, "over_100_ms": 0, "missing": 1}
+    assert summary["during"]["samples"] == 0 and summary["after"]["samples"] == 0
+
+
+def test_the_delay_log_is_written_as_csv_with_the_phase_of_every_sample(tmp_path):
+    samples = [{"t": 1.0, "phase": "before", "delay_ms": 5.0, "state": "observing"},
+               {"t": 2.0, "phase": "during", "delay_ms": None, "state": "suspect"}]
+    path = field.write_delay_log(tmp_path, samples)
+    rows = path.read_text().splitlines()
+    assert rows[0] == "t,phase,delay_ms,state"
+    assert rows[1] == "1.0,before,5.0,observing" and rows[2] == "2.0,during,,suspect"
+
+
+def test_every_drill_starts_with_the_maintenance_port_open_again():
+    source = open(field.__file__, encoding="utf-8").read()
+    assert "debug_port.closed" in source
+
+
+def test_condition_b_lets_v3_run_healthy_before_the_attack_so_the_log_has_a_before():
+    source = open(field.__file__, encoding="utf-8").read()
+    assert field.NODELAY_LEAD_SECONDS >= 10
+    assert source.index("NODELAY_LEAD_SECONDS)") < source.index('result["attack_slot"] = attack_slot')

@@ -37,6 +37,7 @@ Window {
     property string route: {
         if (otaProgress.unconfirmed) return "상태 갱신 대기 · 마지막 기록 표시"
         if (stage === "recovery_failed") return "복구 중단"
+        if (otaProgress.restored_from_backup === true) return "변조된 슬롯 · 백업 V2로 복구"
         if (stage === "rolled_back" && otaProgress.mismatch_slot && otaProgress.verified_slot)
             return otaProgress.mismatch_slot + " → " + otaProgress.verified_slot + "  복구 완료"
         if (recovery && !success) {

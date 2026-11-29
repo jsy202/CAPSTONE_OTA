@@ -163,9 +163,11 @@ def test_full_virtual_chain_distinguishes_init_compatibility_and_signed_slot_swa
     assert attack["old_signature_valid"] is True
     assert attack["old_release"]["version"] == "1.0.0"
     assert attack["trusted_journal_unchanged_during_swap"] is True
-    assert attack["status"]["result"] == "recovery_failed"
+    assert attack["status"]["result"] == "rolled_back"
+    assert attack["status"]["restored_from_backup"] is True
     assert attack["status"]["min_svn"] == 2
-    assert attack["status"]["active_slot"] == "B"
+    assert attack["status"]["active_slot"] == "A"
+    assert attack["status"]["version"] == "2.0.0"
     assert "hash" in attack["blocked_reason"]
     assert not any(check["payload_label"] == "v1" for check in attack["checks"])
     assert json.loads((output / "result.json").read_text()) == result
@@ -182,7 +184,7 @@ def test_virtual_demo_cli_runs_in_fresh_workspace(tmp_path):
     assert process.returncode == 0, process.stderr
     result = json.loads((output / "result.json").read_bytes())
     assert result["normal"]["status"]["result"] == "rolled_back"
-    assert result["attack"]["status"]["result"] == "recovery_failed"
+    assert result["attack"]["status"]["result"] == "rolled_back"
 
 
 def test_negative_verdict_preserves_evidence_but_nonzero_cannot_approve():

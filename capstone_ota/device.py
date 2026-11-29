@@ -26,6 +26,10 @@ SERVICE = "capstone-central.service"
 DOWNLOAD_TIMEOUT = 30
 
 
+class TreeMismatch(ValueError):
+    """The slot's files differ from the recorded tree hash (the only failure a backup may repair)."""
+
+
 class DownloadDeadline(TimeoutError):
     """Must propagate even if SIGALRM interrupts optional display telemetry."""
 
@@ -143,7 +147,7 @@ class Device:
             timeline = self._progress_data.setdefault('timeline', [])
             if not timeline or timeline[-1]['stage'] != stage:
                 timeline.append({key: self._progress_data.get(key)
-                                 for key in ('stage', 'version', 'candidate', 'updated')})
+                                 for key in ('stage', 'version', 'candidate', 'updated', 'restored_from_backup', 'port_blocked')})
             previous = self._progress_data.get('slot_view', {})
             view = {name: {'version': previous.get(name, {}).get('version'), 'role': 'retained'}
                     for name in ('A', 'B')}
@@ -210,19 +214,20 @@ class Device:
                    for name in ("current", "slots/A", "slots/B")):
                 raise ValueError("state is missing on an existing device; refusing reinitialization")
             return {"phase": "stable", "committed": None, "pending": None, "min_svn": 0,
-                    "systemd": False, "result": "empty"}
+                    "systemd": False, "result": "empty", "backup": None}
         try:
             if path.is_symlink() or path.stat().st_size > 65536:
                 raise ValueError("invalid journal file")
             state = unique_json(path.read_bytes())
             if (not isinstance(state, dict)
-                    or set(state) != {"phase", "committed", "pending", "min_svn", "systemd", "result"}
+                    or set(state) - {"backup"} != {"phase", "committed", "pending", "min_svn", "systemd", "result"}
                     or state["phase"] not in {"stable", "trial"}
                     or type(state["min_svn"]) is not int or not 0 <= state["min_svn"] <= 2**31 - 1
                     or type(state["systemd"]) is not bool
                     or state["result"] not in {"empty", "trial", "committed", "rolled_back", "recovery_failed", "failed"}):
                 raise ValueError("invalid journal fields")
-            for name in ("committed", "pending"):
+            state.setdefault("backup", None)
+            for name in ("committed", "pending", "backup"):
                 item = state[name]
                 if item is None:
                     continue
@@ -247,11 +252,12 @@ class Device:
     def _save(self, state: dict) -> None:
         atomic_write(self.root / "state.json", json.dumps(state, sort_keys=True).encode())
 
-    def _event(self, event: str) -> None:
+    def _event(self, event: str, show: bool = True) -> None:
         fd = os.open(self.root / "events.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as log:
             log.write(json.dumps({"time": time.time(), "event": event}) + "\n")
-        self._progress(event)
+        if show:
+            self._progress(event)
 
     def _slot(self, name: str) -> Path:
         if name not in {"A", "B"}:
@@ -279,7 +285,10 @@ class Device:
         return {"phase": state["phase"], "active_slot": self._selected(),
                 "version": committed["release"]["version"] if committed else None,
                 "min_svn": state["min_svn"], "result": state["result"],
-                "trial_version": state["pending"]["release"]["version"] if state["pending"] else None}
+                "trial_version": state["pending"]["release"]["version"] if state["pending"] else None,
+                "backup_version": state["backup"]["release"]["version"] if state["backup"] else None,
+                "restored_from_backup": bool(self._progress_data.get("restored_from_backup")),
+                "port_blocked": (self.root / "debug_port.closed").exists()}
 
     def recovery_evidence(self) -> dict:
         """What the last recovery check compared: the committed tree hash and the one found on disk.
@@ -353,13 +362,92 @@ class Device:
         self._progress_data.update(expected_tree_sha256=record["tree_sha256"], observed_tree_sha256=observed,
                                    checked_slot=record["slot"])
         if observed != record["tree_sha256"]:
-            raise ValueError("recovery application tree hash mismatch")
+            raise TreeMismatch("recovery application tree hash mismatch")
+
+    # --- write-protected backup of the previous release ---------------------------------------
+    # The backup is written only while an update starts and is write-protected afterwards. A slot that
+    # no longer matches its recorded hash is rebuilt from it, but only if the copy still matches the
+    # recorded hash itself: the backup is never trusted blindly.
+    def _backup_dir(self) -> Path:
+        slots = self.root / "slots"
+        target = slots / "backup"
+        if slots.is_symlink() or target.is_symlink() or (target.exists() and not target.is_dir()):
+            raise ValueError("backup must be a real directory")
+        return target
+
+    @staticmethod
+    def _protect(path: Path, on: bool) -> None:
+        def change(mode):
+            return mode & ~0o222 if on else mode | 0o200
+        for item in sorted(path.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+            item.chmod(change(item.lstat().st_mode & 0o7777))
+        path.chmod(change(path.lstat().st_mode & 0o7777))
+
+    def _remove_backup(self, target: Path) -> None:
+        if target.exists():
+            self._protect(target, False)
+            shutil.rmtree(target)
+
+    def _make_backup(self, record: dict) -> None:
+        source, target = self._slot(record["slot"]), self._backup_dir()
+        with tempfile.TemporaryDirectory(prefix=".backup-", dir=self.root) as directory:
+            copy = Path(directory) / "copy"
+            shutil.copytree(source, copy, symlinks=True)
+            if self.recovery_verification and tree_hash(copy) != record["tree_sha256"]:
+                raise TreeMismatch("backup source tree hash mismatch")
+            self._protect(copy, True)
+            copy.chmod(copy.stat().st_mode | 0o200)   # a directory can only be moved while it is writable
+            self._remove_backup(target)
+            os.replace(copy, target)
+            self._protect(target, True)
+        sync_directory(target.parent)
+
+    def _restore_from_backup(self, record: dict, state: dict) -> bool:
+        """Rebuild `record`'s slot from the backup; False (nothing changed) when it cannot be proven identical."""
+        backup = state.get("backup")
+        if (not self.recovery_verification or not backup or backup["release"] != record["release"]
+                or backup["tree_sha256"] != record["tree_sha256"] or not self._backup_dir().is_dir()):
+            return False
+        target = self._slot(record["slot"])
+        with tempfile.TemporaryDirectory(prefix=".restore-", dir=self.root) as directory:
+            copy = Path(directory) / "copy"
+            try:
+                shutil.copytree(self._backup_dir(), copy, symlinks=True)
+                self._protect(copy, False)
+                if tree_hash(copy) != record["tree_sha256"]:
+                    return False
+            except (OSError, ValueError):
+                return False
+            if target.exists():
+                shutil.rmtree(target)
+            os.replace(copy, target)
+            sync_directory(target.parent)
+        self._progress_data.update(restored_from_backup=True, port_blocked=self._block_debug_port())
+        self._event("slot_restored_from_backup", show=False)   # logged; the progress stage stays where it is
+        return True
+
+    def _block_debug_port(self) -> bool:
+        """A tampered slot means the maintenance port was used against us: the port refuses everything from now on.
+        A service-centre action (deleting this file) opens it again; nothing in the OTA pipeline does."""
+        try:
+            atomic_write(self.root / "debug_port.closed", b"a slot did not match its recorded hash\n")
+            return True
+        except OSError:
+            return False
+
+    def _verify_or_repair(self, record: dict, state: dict, progress=None) -> None:
+        try:
+            self._verify_record(record, state["min_svn"], progress)
+        except TreeMismatch:
+            if not self._restore_from_backup(record, state):
+                raise
+            self._verify_record(record, state["min_svn"], progress)
 
     def _recover(self, state: dict) -> dict:
         if state["phase"] != "trial":
             committed = state["committed"]
             if committed:
-                self._verify_record(committed, state["min_svn"])
+                self._verify_or_repair(committed, state)
                 if self._selected() != committed["slot"]:
                     raise ValueError("state and current selector disagree")
             return state
@@ -369,7 +457,7 @@ class Device:
         try:
             previous = state["committed"]
             if previous:
-                self._verify_record(previous, state["min_svn"], self._work_progress("recover", "rollback"))
+                self._verify_or_repair(previous, state, self._work_progress("recover", "rollback"))
                 self._progress("recovery_verified")
                 self._activate(previous["slot"], state)
             else:
@@ -383,6 +471,8 @@ class Device:
         except Exception as exc:
             state["result"] = "recovery_failed"
             self._save(state)
+            if isinstance(exc, TreeMismatch):
+                self._block_debug_port()
             self._progress("recovery_failed", detail=str(exc))
             self._event("recovery_failed")
             try:
@@ -405,9 +495,9 @@ class Device:
         raw, signature = (staging / "release.json").read_bytes(), (staging / "release.sig").read_bytes()
         self._progress("signature")
         release = verify(raw, signature, public_key)
-        self._progress("signature_verified", candidate=release["version"])
         if precheck:
-            precheck(release)
+            precheck(release)   # a refused release is never shown as the candidate: the screen announces updates from it
+        self._progress("signature_verified", candidate=release["version"])
         report = lambda received, total: self._progress("download", received=received, total=total)  # noqa: E731
         seconds = load_pace(self.root).get("download")
         downloaded_hash = fetch(base + "app.tar.gz", staging / "app.tar.gz", MAX_ARCHIVE,
@@ -528,6 +618,9 @@ class Device:
                         sync_directory(path)
                 sync_directory(target)
                 sync_directory(target.parent)
+                if previous:
+                    self._make_backup(previous)   # the only moment the backup is written
+                    state["backup"] = previous
                 state.update(phase="trial", result="trial",
                              pending={"slot": slot, "release": release, "tree_sha256": tree_hash(target)})
                 self._save(state)  # Intent durable BEFORE switching current.
@@ -536,6 +629,12 @@ class Device:
                 self._activate(slot, state)
                 if tree_hash(target) != state["pending"]["tree_sha256"]:
                     raise ValueError("application modified its own slot during the check")
+                if previous and self.recovery_verification:
+                    try:   # before the new version becomes final, the old slot must still be what was recorded
+                        self._verify_record(previous, state["min_svn"])
+                    except TreeMismatch:
+                        if not self._restore_from_backup(previous, state):
+                            self._event("old_slot_mismatch_unrepaired")
                 committed = dict(state, phase="stable", committed=state["pending"], pending=None,
                                  min_svn=max(state["min_svn"], release["svn"]), result="committed")
                 self._save(committed)  # Release and floor become committed together.
