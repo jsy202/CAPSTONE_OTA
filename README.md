@@ -1,28 +1,122 @@
-# CAPSTONE_OTA
+<div align="center">
 
-**다중 ECU 환경에서의 OTA 소프트웨어 호환성 검증 및 자동 롤백 시스템**
+<img src="docs/images/banner.jpg" alt="다중 ECU 환경에서의 OTA 소프트웨어 호환성 검증 및 자동 롤백 시스템" width="100%">
 
-[![tests](https://github.com/jsy202/CAPSTONE_OTA/actions/workflows/tests.yml/badge.svg)](https://github.com/jsy202/CAPSTONE_OTA/actions/workflows/tests.yml)
+<h3>업데이트로 느려진 차는 스스로 되돌아가고,<br>되돌아갈 버전이 바꿔치기돼 있으면 스스로 고친다.</h3>
 
-차량용 소프트웨어를 무선으로 갱신(OTA)했을 때, 새 앱이 **실행은 되는데 같은 보드의 다른 기능을 느리게 만드는**
-문제를 잡아내 이전 버전으로 되돌리는 Raspberry Pi 3대짜리 프로젝트다. 학생 캡스톤이며 실차·양산 시스템이 아니다.
+[![tests](https://github.com/jsy202/CAPSTONE_OTA/actions/workflows/tests.yml/badge.svg)](https://github.com/jsy202/CAPSTONE_OTA/actions/workflows/tests.yml) ![python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white) ![boards](https://img.shields.io/badge/Raspberry%20Pi%204B-×3-C51A4A?logo=raspberrypi&logoColor=white) ![can](https://img.shields.io/badge/CAN-500kbit%2Fs-1f6feb) ![qt](https://img.shields.io/badge/Qt%2FQML-cockpit-41CD52?logo=qt&logoColor=white) ![tests](https://img.shields.io/badge/tests-542%20passed-2ea44f)
 
-## 한눈에 보기
+[**시연 보기**](#-시연) · [**동작 원리**](#-동작-원리) · [**실보드 결과**](#-실보드-결과) · [**바로 실행**](#-바로-실행) · [**문서**](#-문서)
 
-| | 조건 A: 지연 발생 | 조건 B: 지연 없음 |
-|---|---|---|
-| **상황** | V3(지도 추가 시험 버전)가 클러스터 응답을 늦춘다. 그 사이 공격자가 정비 포트로 슬롯 A의 V2를 V1(취약 버전)로 바꾼다 | V3는 정상이다. 공격자는 같은 방법으로 슬롯 A를 V1으로 바꾼다 |
-| **누가 잡나** | **Pi3**가 CAN에서 지연을 재 이상으로 확정하고, Pi2가 롤백 직전 슬롯 A의 **해시**를 확인한다 | Pi2가 V3를 확정하기 직전 슬롯 A의 **해시**를 확인한다 |
-| **어떻게 막나** | 해시가 다르면 V1을 거부하고, 포트를 닫고, **읽기 전용 백업의 V2**로 슬롯 A를 되살린 뒤 롤백한다. **최종 V2** | 슬롯 A만 V2로 되살리고 실행 중인 V3는 유지한다. 이후 서명이 유효한 V2가 와도 버전 정책으로 거부한다. **최종 V3** |
-| **사람 개입** | 없음(자동) | 없음(자동) |
+<img src="docs/images/demo-condition-a.gif" alt="조건 A 실보드 시연: 지연 발생 → 롤백 준비 → V1 감지 → 디버깅 포트 차단 → 롤백 완료" width="85%">
 
-2026-11-30에 실제 보드 3대에서 **각 1회씩** 실행해 영상으로 남겼다(아래 [실보드 결과](#실보드-결과)). 반복 측정이 아니며, 확인하지 못한 범위는 [알려진 한계](docs/KNOWN_ISSUES.md)에 있다.
+<sub>실제 보드 화면(2배속). 지도를 열자 계기판 지연이 100ms를 넘고 → 정차 → 슬롯 A의 V1을 잡아내 → 포트를 닫고 → 백업 V2로 롤백한다.</sub>
 
-## 목차
+</div>
 
-[구조](#구조) · [데이터가 오가는 길](#데이터가-오가는-길) · [시나리오 1](#시나리오-1-ivi의-cpu-경합과-자동-롤백) · [시나리오 2](#시나리오-2-롤백-경로-공격과-자동-복구) · [실보드 결과](#실보드-결과) · [직접 실행](#직접-실행해-보기) · [코드 지도](#코드-지도) · [문서](#문서)
+<br>
 
-## 구조
+## ✨ 한눈에
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+### ⏱️ 지연을 잰다
+검증 ECU(Pi3)가 CAN에서 계기판 **처리 응답 지연**을 직접 잰다. 100ms 초과가 10초 창 3번 연속이면 이상으로 확정한다.
+
+</td>
+<td width="33%" valign="top">
+
+### ↩️ 스스로 되돌린다
+이상이 확정되면 **차가 멈추기를 기다렸다가** 검증된 이전 버전(V2)으로 롤백한다. 사람 개입 없음.
+
+</td>
+<td width="33%" valign="top">
+
+### 🛡️ 되돌릴 버전을 의심한다
+롤백·확정 직전 슬롯의 **해시**를 확인한다. 취약 버전(V1)으로 바꿔치기돼 있으면 거부하고, 포트를 닫고, **읽기 전용 백업**으로 복구한다.
+
+</td>
+</tr>
+</table>
+
+> **왜 필요한가?** 업데이트가 계기판을 느리게 만들면 이전 버전으로 돌아가야 한다. 그런데 돌아갈 이미지가 이미 **보안 취약점이 있는 구버전으로 바뀌어 있다면**, 계기판을 살리는 과정에서 고쳤던 취약점까지 되살아난다.
+
+<br>
+
+## 🎬 시연
+
+2026-11-30, **실제 보드 3대**에서 세 시나리오를 각 1회 실행해 녹화한 화면이다.
+
+### 조건 A — 지연 발생 → 최종 **V2**
+
+| ① 롤백 준비 | ② V1 감지 | ③ 디버깅 포트 차단 | ④ 롤백 완료 |
+|:---:|:---:|:---:|:---:|
+| <img src="docs/images/a-rollback-ready.jpg" width="220"> | <img src="docs/images/a-v1-detected.jpg" width="220"> | <img src="docs/images/a-port-closed.jpg" width="220"> | <img src="docs/images/a-rollback-done.jpg" width="220"> |
+| 지연 확정, 정차 대기 | 슬롯 A 해시 불일치 | Pi2가 스스로 포트를 닫음 | 백업 V2로 복구 후 롤백 |
+
+### 조건 B — 지연 없음 → 최종 **V3**
+
+| ① V3 확정 직전 V1 감지 | ② 서명된 V2가 와도 거부 |
+|:---:|:---:|
+| <img src="docs/images/b-v1-detected.jpg" width="420"> | <img src="docs/images/b-v2-refused.jpg" width="420"> |
+| 슬롯 A만 V2로 복구, 실행 중인 V3는 유지 | 버전 정책: 더 새로운 버전만 받는다 |
+
+### 대조군 — 방어를 끄면?
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/fail-v1-running.jpg"></td>
+<td valign="middle">
+
+복구 검사를 일부러 끈 장치에서는 롤백이 **바꿔친 V1을 그대로 실행**한다.
+IVI가 V1 라디오 화면으로 바뀌고 계기판에 `공격 이미지 실행 중`이 뜬다.
+
+→ 해시 확인이 없으면 롤백이 곧 공격 경로가 된다.
+
+</td>
+</tr>
+</table>
+
+<br>
+
+## ⚙️ 동작 원리
+
+<p align="center">
+<img src="docs/images/poster-hardware.jpg" width="49%" alt="하드웨어 구성도">
+<img src="docs/images/poster-slots.jpg" width="49%" alt="ECU별 역할과 슬롯 구성">
+</p>
+
+- **ECU1(Pi1)** 이 OTA 이미지를 받아 이더넷으로 ECU2에 전달하고, **ECU3(Pi3)** 가 CAN에서 계기판 지연을 판정한다.
+- ECU2(Pi2)에는 슬롯 A·B와 **읽기 전용 백업 슬롯**이 있다. 백업은 갱신을 시작할 때만 쓰고 평소에는 쓰기를 막는다.
+
+<table>
+<tr>
+<td width="50%" valign="top" align="center">
+<img src="docs/images/poster-conditions.jpg"><br>
+<b>V3 상태에 따른 처리</b>
+</td>
+<td width="50%" valign="top">
+
+**공통 상황** — 리콜 정비 뒤 디버깅 포트가 열려 있고, 공격자가 슬롯 A의 V2를 **V1(보안 결함 버전)** 로 바꿔친다. 백업 슬롯의 V2는 그대로다.
+
+**조건 A: 지연 발생**
+V3가 계기판을 느리게 함 → Pi3가 확정 → 정차 → 롤백 직전 해시 확인 → V1 거부 · 포트 차단 · 백업 V2로 복구 → 롤백
+➜ **최종 V2**
+
+**조건 B: 지연 없음**
+V3 정상 → 확정 직전 이전 슬롯 해시 확인 → V1 감지 · 슬롯 A만 V2로 복구 · V3 유지 → 이후 서명이 유효한 V2도 버전 정책으로 거부
+➜ **최종 V3**
+
+> 💡 "서명이 유효한가?"가 아니라 **"우리가 확정했던 바로 그것인가?"** 를 본다. 바꿔친 것이 정식 서명 릴리스여도 걸러진다.
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>📐 데이터 흐름 자세히 보기</b></summary>
 
 ```mermaid
 flowchart LR
@@ -31,7 +125,7 @@ flowchart LR
   end
   subgraph P1["Pi1 Central"]
     GW["진단 게이트웨이 :7400"]
-    RELAY["릴리스 중계 · 포트 차단"]
+    RELAY["릴리스 중계"]
     DRV["주행 입력 송신"]
   end
   subgraph P2["Pi2 Cockpit"]
@@ -51,184 +145,121 @@ flowchart LR
   MON -- "판정 조회 SSH" --> IVI
 ```
 
-- Raspberry Pi 3대, MCP2515 HAT, `can0` 500kbit/s. 파일은 LAN으로, 차량 입력과 처리 응답은 CAN으로 오간다.
-- **갱신·롤백 대상은 IVI**다. Pi2의 IVI와 클러스터는 한 Linux 보드에서 도는 별개의 앱이며, 물리적으로 분리된 두 ECU가 아니라 통합 콕핏의 공유 자원 환경을 흉내 낸 것이다.
-- **슬롯은 앱 디렉터리 A·B와 읽기 전용 백업**이다. 백업은 갱신을 시작할 때만 쓰고 평소에는 쓰기를 막는다(OS 파티션·커널·부트로더 OTA가 아니다).
-- 릴리스는 `release.json`, `release.sig`, `app.tar.gz`. Ed25519 서명, 파일 해시, 복구 앱 트리 해시를 검사한다.
-
-### 데이터가 오가는 길
-
 | 무엇 | 어떻게 | 경로 |
 |---|---|---|
-| 이미지(릴리스) | **HTTP 직접**: Pi1이 서명을 검증·캐시한 뒤 자기 HTTP로 Pi2에 내준다. 실제 바이트가 전송된다 | 노트북 → Pi1 → Pi2 |
-| 갱신 **명령** | **SSH**: `ivi-update` 실행. 이미지는 나르지 않는다 | Pi1 → Pi2 |
-| 공격 이미지 | TCP: 게이트웨이(7400)가 받아 이더넷으로 Pi2 정비 포트(7312)에 전달 | 노트북 → Pi1 → Pi2 |
+| 이미지(릴리스) | Pi1이 Ed25519 서명·해시를 검증·캐시한 뒤 HTTP로 Pi2에 전달 | 노트북 → Pi1 → Pi2 |
+| 갱신 명령 | SSH로 `ivi-update` 실행(이미지는 나르지 않음) | Pi1 → Pi2 |
+| 공격 이미지 | 게이트웨이(7400)가 받아 이더넷으로 정비 포트(7312)에 전달 | 노트북 → Pi1 → Pi2 |
 | 지연 판정 | Pi3가 CAN을 직접 수신, Pi2 감독기가 SSH로 결과 조회 | Pi3 → Pi2 |
 
-시연에서 다운로드·설치 막대가 천천히 차는 것은 보여 주기 위해 단계를 늦춘 것(`demo_pace`)이며 전송 자체는 실제다.
+- **지연 계산:** Pi3가 자기 CAN 소켓에서 입력(`0x200`)과 응답(`0x300`)을 같은 카운터끼리 짝지어 커널 수신 시각 차로 잰다. 보드 간 시계 동기화가 필요 없다.
+- **판정:** 10초 창, 5초 간격, 창 p99 ≤ 100ms가 주 기준. 같은 유형 위반이 3개 창 연속이면 확정. (100ms는 개발 기준이며 업계 표준이 아님)
+- **부하:** V3의 지도를 열면 코어 수만큼 실시간 우선순위(`SCHED_RR`) 계산 워커가 돈다. 실제 지도 렌더링을 재현한 것은 아니다.
+- **슬롯:** 앱 디렉터리 단위 A/B + 백업이다. OS 파티션·커널·부트로더 OTA가 아니다.
+- **포트 차단:** 변조를 발견한 Pi2가 직접 닫고(`debug_port.closed`), Pi1 게이트웨이도 닫는다. 다시 열려면 정비 작업이 필요하다.
 
-## 시나리오 1: IVI의 CPU 경합과 자동 롤백
+더 자세한 흐름과 방어 범위: [GATEWAY_INCIDENT_RESPONSE.md](docs/GATEWAY_INCIDENT_RESPONSE.md)
 
-```mermaid
-flowchart LR
-  A["V2 정상<br/>클러스터가 CAN 입력을 처리"] --> B["V3 시험 설치<br/>지도가 닫혀 있으면 부하 작음"]
-  B --> C["지도 열림<br/>CPU 워커를 코어 수만큼 실행"]
-  C --> D["클러스터 응답 지연"]
-  D --> E["Pi3가 이상 확정<br/>p99 100ms 초과 3개 창 연속"]
-  E --> F["정차 대기"]
-  F --> G["V2로 롤백"]
-  B -. "시험 120초 동안 지연 없음" .-> H["V3 확정<br/>되돌릴 수 없음"]
-```
+</details>
 
-### 무엇을 어떻게 재나
+<br>
 
-| 항목 | 내용 |
-|---|---|
-| 입력 | Pi1의 `0x200`: 속도·RPM·기어·카운터·CRC |
-| 응답 | Pi2의 `0x300`: Qt 모델 반영 직후의 속도·카운터·CRC |
-| 지연 계산 | Pi3가 **자기 CAN 소켓**에서 두 프레임을 받아 같은 카운터끼리 짝지어 커널 수신 시각 차이로 계산. 보드 사이 시계 동기화나 SSH 왕복 시간은 쓰지 않는다 |
-| 판정 창 | 10초 창, 5초 간격 |
-| 주 기준 | **창 p99 지연 ≤ 100ms**. 어긴 상태가 같은 유형으로 3개 창 연속이면 확정(100ms는 CAN 한 주기 안에 처리한다는 개발 기준이며 업계 표준이 아님) |
-| 보조 기준 | 정상 기준선 대비 p99, CUSUM, 드리프트, 응답 끊김·누락, 입력 주기 이상. 2개 이상 동시 발화와 지속을 요구한다(같은 지연 데이터에서 계산한 통계라 독립된 증거는 아님) |
+## 📊 실보드 결과
 
-측정 대상은 **클러스터 소프트웨어의 처리 응답 지연**이다. 화면 픽셀이 그려진 시간이 아니다.
+Pi3가 잰 계기판 처리 지연 평균(`delay-log.csv`, 약 0.5초마다 기록). 문제 시작은 조건 A·대조군은 지도를 연 순간, 조건 B는 공격 순간이다.
 
-**부하의 정체:** 직접 만든 Python 다중 프로세스 반복 계산(Linux `SCHED_RR` 우선순위 10, 코어 수만큼)이다. 실제 지도 타일 디코딩을 측정해 재현한 것이 아니며
-지도 렌더링 자체가 지연 원인이라는 주장도 아니다. 일반 우선순위 부하에서는 문제가 재현되지 않아 전 코어 실시간 부하를 택했다.
+| 시나리오 | 문제 전 | 문제 중 | 문제 후 | 최종 |
+|---|:---:|:---:|:---:|:---:|
+| **조건 A** (지연 발생) | 🟢 8.5 ms | 🔴 **158.9 ms** | 🟢 16.5 ms | **V2** ✅ |
+| **조건 B** (지연 없음) | 🟢 6.5 ms | 🟢 6.2 ms | 🟢 7.2 ms | **V3** ✅ |
+| **대조군** (방어 끔) | 🟢 12.7 ms | 🔴 **160.2 ms** | 🟢 5.7 ms | **V1 실행** ❌ |
 
-롤백 뒤 복구한 V2를 다시 감시하는 기능(`recheck`)은 있지만, 현장 시연 스크립트는 2026-11-23부터 이를 끄고 롤백 완료로 끝낸다.
+<details>
+<summary>구간별 횟수·최댓값과 이전 측정</summary>
 
-## 시나리오 2: 롤백 경로 공격과 자동 복구
+| 실행 | 구간 | 읽은 횟수 | 평균 | 최댓값 | 100ms 초과 |
+|---|---|---:|---:|---:|---:|
+| 조건 A | 전 / 중 / 후 | 14 / 23 / 16 | 8.5 / 158.9 / 16.5 ms | 16.7 / 172.0 / 145.2 ms | 0 / 23 / 1 |
+| 조건 B | 전 / 중 / 후 | 21 / 96 / 25 | 6.5 / 6.2 / 7.2 ms | 14.5 / 13.7 / 13.2 ms | 0 / 0 / 0 |
+| 대조군 | 전 / 중 / 후 | 16 / 29 / 19 | 12.7 / 160.2 / 5.7 ms | 101.6 / 197.9 / 7.9 ms | 1 / 27 / 0 |
 
-리콜 정비용 진단 포트가 열려 있다고 가정하고, 공격자가 **슬롯 A의 V2를 V1(보안 결함 버전)로 바꿔치기**한다. 백업 슬롯의 V2는 그대로다.
+조건 A "후"의 145ms는 롤백 직후 클러스터가 다시 뜨는 순간, 대조군 "전"의 101.6ms는 V3 설치 직후의 순간 값이다(원인 미조사).
 
-```mermaid
-sequenceDiagram
-  autonumber
-  actor ATK as 공격자 노트북
-  participant GW as Pi1 게이트웨이
-  participant P2 as Pi2
-  ATK->>GW: 슬롯 A에 V1 이미지 전송 7400
-  GW->>P2: 이더넷으로 전달 7312
-  Note over P2: 슬롯 A 해시가 커밋 기록과 다르다
-  Note over P2: 읽기 전용 백업의 V2로 슬롯 A를 되살린다
-  P2-->>GW: 결과(복구됨)
-  Note over GW: 디버깅 포트를 닫는다
-  ATK->>GW: 같은 공격 다시 시도
-  GW-->>ATK: ERROR gateway closed
-```
+**2026-11-05 시나리오 1 측정** ([결과 문서](docs/IVI_FIELD_MONITOR_RESULTS_2026-11-05.md)): 지도 닫힘 p99 9.8ms → 지도 열림·부하 1854ms → V2 롤백 후 17.2ms.
 
-| 조건 | 흐름 | 최종 |
-|---|---|---|
-| **A. 지연 발생** | Pi3가 100ms 초과 구간 3개 연속을 확정한다 → 정차를 기다린다 → 롤백 직전 슬롯 A 해시 확인 → V1이면 거부, 포트 차단, 백업 V2로 슬롯 A 복구 → 롤백 | **V2** |
-| **B. 지연 없음** | V3 확정 직전 슬롯 A 해시 확인 → V1이면 감지, 슬롯 A만 V2로 복구, V3는 유지 → 이후 서명이 유효한 V2가 제시되어도 버전 정책으로 거부 | **V3** |
+</details>
 
-- "서명이 유효한가"가 아니라 "우리가 커밋했던 바로 그것인가"를 본다. 바꿔친 것이 정식 서명 릴리스여도 막힌다(이미지가 써지는 것 자체를 막는 것은 아니다).
-- 백업도 맹신하지 않는다. 복원한 사본의 해시가 커밋 기록과 같을 때만 쓰고, 다르면 복구를 멈추고 정비를 요청한다(`recovery_failed`).
-- 사람이 승인하는 단계는 없다. (이전의 관제 서버 승인 방식은 2026-11-30에 포스터 시나리오에 맞춰 없앴다.)
+> [!NOTE]
+> 학생 캡스톤 프로젝트이며 실차·양산 시스템이 아니다. 실보드 결과는 **각 1회 실행**이고 반복 측정이 아니다. 확인하지 못한 범위는 [KNOWN_ISSUES](docs/KNOWN_ISSUES.md)에 정리했다.
 
-### 계기판 팝업과 지연 로그
+<br>
 
-세 시나리오 모두 Pi2 화면 위쪽에 팝업이 순서대로 뜬다. 실행마다 Pi3가 잰 처리 지연을 **문제 전·중·후**로 나눠 `delay-log.csv`에 남긴다.
+## 🚀 바로 실행
 
-| 시나리오 | 팝업 순서 |
-|---|---|
-| 조건 A | 롤백 준비 → V1 감지 → 디버깅 포트 차단 → 롤백 완료 |
-| 조건 B | 업데이트 시작 → 설치 완료 → 업데이트 완료 → V1 감지 → 디버깅 포트 차단 → V2 거부 |
-| 방어 실패 | 롤백 준비 → 공격 이미지 실행 중 (V1 라디오 화면이 켜짐) |
-
-그 밖에, Pi2→Pi3 검증 결과를 SSH 응답이 아닌 **HMAC으로 서명한 CAN 프레임**으로 받는 기능이 있다(와이파이 방해·SSH 응답 위조로 가짜 PASS를 만들 수 없게 하기 위함, 가상 CAN `vcan0` 시험으로만 확인).
-자세한 흐름·실행 명령·방어 범위는 [GATEWAY_INCIDENT_RESPONSE.md](docs/GATEWAY_INCIDENT_RESPONSE.md)에 있다.
-
-## 실보드 결과
-
-**시나리오 1** — [2026-11-05 실보드 결과](docs/IVI_FIELD_MONITOR_RESULTS_2026-11-05.md)의 **1회 실행 측정값**이다(반복 실험 아님).
-
-| 구간 | 처리 지연 p99 | 최대 끊김 | 누락 |
-|---|---:|---:|---:|
-| V3 설치 후 지도 닫힘 | 9.8ms | 113ms | 0% |
-| V3 지도 열림·실시간 워커 부하 | 1854ms | 2012ms | 15% |
-| IVI V2 롤백 후 | 17.2ms | 154ms | 0% |
-
-정차 중 롤백했고 V2를 약 62초 재검증해 `rolled_back`으로 끝났다. 이 표는 롤백 뒤 재검증이 있던 이전 스크립트의 결과다.
-
-**포스터 시나리오(2026-11-30, 실보드 3대, 각 1회)** — Pi3가 잰 클러스터 처리 지연(`delay-log.csv`, 약 0.5초마다 한 번 읽음)이다. 문제 시작은 조건 A·방어 실패에서는 지도를 연 순간, 조건 B에서는 공격 순간이다.
-
-| 실행 | 구간 | 읽은 횟수 | 평균 | 최댓값 | 100ms 초과 | 결과 |
-|---|---|---:|---:|---:|---:|---|
-| **조건 A** (지연 발생) | 문제 전 | 14 | 8.5ms | 16.7ms | 0 | 슬롯 A의 V1 감지, 포트 차단, 백업 V2로 복구, 롤백. 최종 **V2** |
-| | 문제 중 | 23 | 158.9ms | 172.0ms | 23 | |
-| | 문제 후 | 16 | 16.5ms | 145.2ms | 1 | |
-| **조건 B** (지연 없음) | 문제 전 | 21 | 6.5ms | 14.5ms | 0 | 확정 직전 V1 감지, 슬롯 A만 복구, V3 유지, 이후 V2 제시는 버전 정책으로 거부. 최종 **V3** |
-| | 문제 중 | 96 | 6.2ms | 13.7ms | 0 | |
-| | 문제 후 | 25 | 7.2ms | 13.2ms | 0 | |
-| **방어 실패** (복구 검사를 끈 시연용 장치) | 문제 전 | 16 | 12.7ms | 101.6ms | 1 | 공격이 성공해 V1 화면이 켜짐 |
-| | 문제 중 | 29 | 160.2ms | 197.9ms | 27 | |
-| | 문제 후 | 19 | 5.7ms | 7.9ms | 0 | |
-
-조건 A의 "문제 후" 최댓값 145ms는 롤백 직후 클러스터가 V2로 돌아오는 순간의 값이다. 방어 실패의 "문제 전" 최댓값 101.6ms는 V3 설치 직후의 순간 값이다. 둘 다 원인을 따로 조사하지 않았다. 영상 3개와 지연 로그 3개는 작성자의 `캡스톤/영상` 폴더에 있다(저장소에는 올리지 않았다).
-
-## 직접 실행해 보기
-
-Linux, Python 3.10+. 보드 없이 시나리오 흐름을 볼 수 있다.
+보드 없이 노트북 한 대로 흐름을 볼 수 있다. (Linux, Python 3.10+)
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -e '.[dev,cockpit]'
+git clone https://github.com/jsy202/CAPSTONE_OTA.git && cd CAPSTONE_OTA
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev,cockpit]'
 
-# 전체 시험 (실보드 시험은 --hardware-config를 줄 때만 실행됨)
-.venv/bin/python -m pytest -q
-
-# 시나리오 2(슬롯 바꿔치기 → 백업으로 자동 복구)를 노트북 한 대에서
-.venv/bin/python -m demo.run --output .demo/virtual-run
-
-# 계기판 화면 흐름만 합성 데이터로 보기 (실제 OTA·CAN·CPU 부하는 실행하지 않음)
-.venv/bin/python -m demo.local_cockpit_replay
+.venv/bin/python -m demo.run --output .demo/virtual-run    # 슬롯 바꿔치기 → 백업으로 자동 복구
+.venv/bin/python -m demo.local_cockpit_replay              # 계기판 화면 흐름(합성 데이터)
+.venv/bin/python -m pytest -q                              # 542 passed, 35 skipped
 ```
 
-| 하고 싶은 것 | 방법 |
-|---|---|
-| 최근 시험 결과 | **542개 통과, 35개 건너뜀, 합계 577개** (2026-11-30, 약 3분). 건너뛴 시험은 실보드 전용·컴파일된 Qt 앱·`vcan0`가 필요한 것이고 CI는 Qt·vcan 시험이 건너뛰어지지 않게 감시한다 |
-| 실보드 시연 | `python -m bench.incident_field run CONFIG --output DIR --verdict real --screen --map-trigger pointer --scenario delay` (조건 A) 또는 `--scenario nodelay`(조건 B, 지도를 열지 않음. 끝나면 V3가 확정돼 새 기준선이 필요하다). `CONFIG`는 Git 밖 JSON. Pi2에는 마우스·터치가 없어 `pointer`가 가상 포인터(uinput)로 V3 화면의 지도 타일을 대신 누른다 |
-| 방어 실패 시나리오 | 위 명령에 `--vulnerable`. Pi2의 복구 검사를 일부러 꺼서 공격이 성공하고 V1이 켜진다(시연용, 끝난 뒤 수동 복원 필요) |
-| 시연 영상 녹화 | `python -m bench.record_demo CONFIG --output DIR [--scenario nodelay] [--vulnerable]` (Pi2 가상 화면을 보드에서 직접 녹화) |
-| 실보드 사전 점검 | `python -m bench.preflight CONFIG` (읽기 전용). 보드 설정은 [PI_SETUP.md](docs/PI_SETUP.md), [THREE_BOARD_SETUP.md](docs/THREE_BOARD_SETUP.md), Qt 빌드는 [QT_CLUSTER.md](docs/QT_CLUSTER.md) |
-| CI | 정적 검사·시험·Qt 빌드·서명 릴리스 생성은 [CI_CD.md](docs/CI_CD.md). 실보드 검증은 자동화에 포함하지 않았다 |
+<details>
+<summary><b>🔧 실보드에서 실행하기</b></summary>
 
-## 코드 지도
+| 하고 싶은 것 | 명령 |
+|---|---|
+| 사전 점검(읽기 전용) | `python -m bench.preflight CONFIG` |
+| 조건 A 시연 | `python -m bench.incident_field run CONFIG --output DIR --verdict real --screen --map-trigger pointer --scenario delay` |
+| 조건 B 시연 | `... --scenario nodelay` (끝나면 V3가 확정돼 새 기준선 필요) |
+| 대조군(방어 끔) | 위 명령에 `--vulnerable` (끝난 뒤 수동 복원 필요) |
+| 영상 녹화 | `python -m bench.record_demo CONFIG --output DIR [--scenario nodelay] [--vulnerable]` |
+
+`CONFIG`는 Git 밖의 JSON 설정 파일이다. Pi2에는 마우스·터치가 없어 `--map-trigger pointer`가 가상 포인터로 지도 타일을 누른다.
+보드 설정은 [PI_SETUP](docs/PI_SETUP.md) · [THREE_BOARD_SETUP](docs/THREE_BOARD_SETUP.md), Qt 빌드는 [QT_CLUSTER](docs/QT_CLUSTER.md), CI는 [CI_CD](docs/CI_CD.md).
+
+</details>
+
+<br>
+
+## 🗂️ 프로젝트 구조
 
 ```text
 CAPSTONE_OTA
-├─ dashboard/              화면
-│   ├─ ivi/                IVI 앱 (실행·지도 활성화·CPU 워커, V2/V3 조립)
-│   ├─ qt_cluster/         클러스터 Qt/QML (CAN 수신 · 모델 반영 · 0x300 응답)
-│   └─ cockpit/            Pi2 통합 모니터링 화면 (Cockpit.qml)
-├─ capstone_ota/           핵심 로직
-│   ├─ monitor/            Pi3 감시기: 프레임 짝 맞추기 · 창 지표 · 판정
-│   ├─ probation.py        Pi2 시험 운영 감독 · 정차 대기
-│   ├─ device.py · ivi.py  앱 A/B 상태 · 읽기 전용 백업 · 복구 · 트리 해시 검사
-│   ├─ relay.py · bundle.py        Central 중계 · 서명 · 해시 검사
-│   ├─ gateway.py · incident_responder.py   Pi1 게이트웨이 · 변조 감지 시 포트 차단
-│   ├─ can_verdict.py      Pi2↔Pi3 판정을 CAN으로 인증 전달
-│   └─ debug_port.py       정비 포트용 무인증 슬롯 쓰기 서비스 (공격 시험용)
-├─ bench/                  실보드 시험 · 부하 측정 · 사전 점검(preflight) · 시연 오케스트레이션(incident_field)
-├─ demo/                   노트북 단독 시연 (가상 호환성·슬롯 바꿔치기, 화면 재생)
-├─ tests/                  단위 · 통합 · 실보드 시험
-├─ docs/                   설계 · 결과 · 시행착오 기록
-└─ legacy/                 초기 MQTT 구현 (보존용)
+├─ capstone_ota/        핵심 로직
+│   ├─ device.py        슬롯 A/B · 읽기 전용 백업 · 해시 확인 · 자동 복구
+│   ├─ monitor/         Pi3 감시기: 프레임 짝 맞추기 · 창 지표 · 판정
+│   ├─ probation.py     Pi2 시험 운영 감독 · 정차 대기
+│   ├─ relay.py         Pi1 릴리스 중계 · 서명 검증
+│   ├─ gateway.py       Pi1 진단 게이트웨이
+│   └─ debug_port.py    정비 포트(공격 시험용, 변조 감지 시 닫힘)
+├─ dashboard/           클러스터 · IVI · 통합 콕핏 화면 (Qt/QML)
+├─ bench/               실보드 시연 · 지연 로그 · 영상 녹화
+├─ demo/                노트북 단독 시연
+└─ tests/               단위 · 통합 · 실보드 시험
 ```
 
-## 문서
+<br>
 
-| 종류 | 문서 |
+## 📚 문서
+
+| | |
 |---|---|
-| **설계·결과** | [GATEWAY_INCIDENT_RESPONSE](docs/GATEWAY_INCIDENT_RESPONSE.md) · [IVI_FIELD_MONITOR_RESULTS_2026-11-05](docs/IVI_FIELD_MONITOR_RESULTS_2026-11-05.md) · [VERIFICATION_RUNBOOK](docs/VERIFICATION_RUNBOOK.md) · [TEST_CASES](docs/TEST_CASES.md) · [OS_LEVEL_AB_DESIGN](docs/OS_LEVEL_AB_DESIGN.md) |
-| **시행착오 기록** (실패와 수정 과정) | [11-05](docs/FAILURE_LOG_2026-11-05.md) · [11-12](docs/FAILURE_LOG_2026-11-12.md) · [11-17](docs/FAILURE_LOG_2026-11-17.md) · [11-19](docs/FAILURE_LOG_2026-11-19.md) |
-| **알려진 한계·미해결** | [KNOWN_ISSUES](docs/KNOWN_ISSUES.md) |
-| **역사적 기록** (삭제된 시나리오 설명이 섞여 있어 현재 실행 안내로 쓰면 안 됨) | [THREE_BOARD_RESULTS_2026-11-03](docs/THREE_BOARD_RESULTS_2026-11-03.md) · [VISUAL_MONITOR_RESULTS_2026-11-04](docs/VISUAL_MONITOR_RESULTS_2026-11-04.md) · [VIRTUAL_COMPATIBILITY](docs/VIRTUAL_COMPATIBILITY.md) · [architecture.html](docs/architecture.html) |
+| 🧭 **설계** | [GATEWAY_INCIDENT_RESPONSE](docs/GATEWAY_INCIDENT_RESPONSE.md) · [VERIFICATION_RUNBOOK](docs/VERIFICATION_RUNBOOK.md) · [TEST_CASES](docs/TEST_CASES.md) · [OS_LEVEL_AB_DESIGN](docs/OS_LEVEL_AB_DESIGN.md) |
+| 📈 **결과** | [IVI_FIELD_MONITOR_RESULTS_2026-11-05](docs/IVI_FIELD_MONITOR_RESULTS_2026-11-05.md) |
+| 🧪 **시행착오** | [11-05](docs/FAILURE_LOG_2026-11-05.md) · [11-12](docs/FAILURE_LOG_2026-11-12.md) · [11-17](docs/FAILURE_LOG_2026-11-17.md) · [11-19](docs/FAILURE_LOG_2026-11-19.md) |
+| ⚠️ **한계** | [KNOWN_ISSUES](docs/KNOWN_ISSUES.md) |
+| 🗄️ **옛 기록** | [THREE_BOARD_RESULTS](docs/THREE_BOARD_RESULTS_2026-11-03.md) · [VISUAL_MONITOR_RESULTS](docs/VISUAL_MONITOR_RESULTS_2026-11-04.md) · [VIRTUAL_COMPATIBILITY](docs/VIRTUAL_COMPATIBILITY.md) <sub>(삭제된 시나리오 포함, 현재 실행 안내 아님)</sub> |
 
----
+<br>
 
-클러스터 화면은 자체 제작(`dashboard/qt_cluster/Cluster.qml`)이다. 글꼴 DM Sans는 SIL OFL
-([`dashboard/qt_cluster/fonts/dmsans-OFL.txt`](dashboard/qt_cluster/fonts/dmsans-OFL.txt)).
-지도 데이터: © OpenStreetMap contributors (ODbL), Overpass API로 받은 서울시청 일대 도로망.
+<div align="center">
+
+**Team SSG** · 국민대학교 미래자동차 COSS · WE-Meet
+
+<sub>클러스터 화면 자체 제작 · 글꼴 DM Sans ([SIL OFL](dashboard/qt_cluster/fonts/dmsans-OFL.txt)) · 지도 데이터 © OpenStreetMap contributors (ODbL)</sub>
+
+</div>
