@@ -127,8 +127,18 @@ sequenceDiagram
 - 백업도 맹신하지 않는다. 복원한 사본의 해시가 커밋 기록과 같을 때만 쓰고, 다르면 복구를 멈추고 정비를 요청한다(`recovery_failed`).
 - 사람이 승인하는 단계는 없다. (이전의 관제 서버 승인 방식은 2026-11-30에 포스터 시나리오에 맞춰 없앴다.)
 
+### 계기판 팝업과 지연 로그
+
+세 시나리오 모두 Pi2 화면 위쪽에 팝업이 순서대로 뜬다. 실행마다 Pi3가 잰 처리 지연을 **문제 전·중·후**로 나눠 `delay-log.csv`에 남긴다.
+
+| 시나리오 | 팝업 순서 |
+|---|---|
+| 조건 A | 롤백 준비 → V1 감지 → 디버깅 포트 차단 → 롤백 완료 |
+| 조건 B | 업데이트 시작 → 설치 완료 → 업데이트 완료 → V1 감지 → 디버깅 포트 차단 → V2 거부 |
+| 방어 실패 | 롤백 준비 → 공격 이미지 실행 중 (V1 라디오 화면이 켜짐) |
+
 그 밖에, Pi2→Pi3 검증 결과를 SSH 응답이 아닌 **HMAC으로 서명한 CAN 프레임**으로 받는 기능이 있다(와이파이 방해·SSH 응답 위조로 가짜 PASS를 만들 수 없게 하기 위함, 가상 CAN `vcan0` 시험으로만 확인).
-자세한 흐름과 방어 범위는 [GATEWAY_INCIDENT_RESPONSE.md](docs/GATEWAY_INCIDENT_RESPONSE.md)에 있다.
+자세한 흐름·실행 명령·방어 범위는 [GATEWAY_INCIDENT_RESPONSE.md](docs/GATEWAY_INCIDENT_RESPONSE.md)에 있다.
 
 ## 실보드 결과
 
@@ -181,6 +191,7 @@ python3 -m venv .venv
 | 최근 시험 결과 | **542개 통과, 35개 건너뜀, 합계 577개** (2026-11-30, 약 3분). 건너뛴 시험은 실보드 전용·컴파일된 Qt 앱·`vcan0`가 필요한 것이고 CI는 Qt·vcan 시험이 건너뛰어지지 않게 감시한다 |
 | 실보드 시연 | `python -m bench.incident_field run CONFIG --output DIR --verdict real --screen --map-trigger pointer --scenario delay` (조건 A) 또는 `--scenario nodelay`(조건 B, 지도를 열지 않음. 끝나면 V3가 확정돼 새 기준선이 필요하다). `CONFIG`는 Git 밖 JSON. Pi2에는 마우스·터치가 없어 `pointer`가 가상 포인터(uinput)로 V3 화면의 지도 타일을 대신 누른다 |
 | 방어 실패 시나리오 | 위 명령에 `--vulnerable`. Pi2의 복구 검사를 일부러 꺼서 공격이 성공하고 V1이 켜진다(시연용, 끝난 뒤 수동 복원 필요) |
+| 시연 영상 녹화 | `python -m bench.record_demo CONFIG --output DIR [--scenario nodelay] [--vulnerable]` (Pi2 가상 화면을 보드에서 직접 녹화) |
 | 실보드 사전 점검 | `python -m bench.preflight CONFIG` (읽기 전용). 보드 설정은 [PI_SETUP.md](docs/PI_SETUP.md), [THREE_BOARD_SETUP.md](docs/THREE_BOARD_SETUP.md), Qt 빌드는 [QT_CLUSTER.md](docs/QT_CLUSTER.md) |
 | CI | 정적 검사·시험·Qt 빌드·서명 릴리스 생성은 [CI_CD.md](docs/CI_CD.md). 실보드 검증은 자동화에 포함하지 않았다 |
 
